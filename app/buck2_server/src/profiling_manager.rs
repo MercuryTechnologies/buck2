@@ -117,6 +117,7 @@ impl StarlarkProfilingManager {
     }
 
     async fn upload_profile_to_manifold(&self, svg_path: &AbsPath) -> buck2_error::Result<String> {
+        // FIXME(jadel): thread configuration through
         let manifold = self.manifold.manifold_client().await?;
         let manifold_filename = format!("flat/{}-profile-merged.svg", self.trace_id);
         manifold
