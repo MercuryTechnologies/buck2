@@ -648,6 +648,18 @@ message TestRequest {
 
   // Exact, fully qualified target labels to exclude from tests.
   repeated string excluded_targets = 17;
+
+  enum TestOutputMode {
+    // Show output from all tests (default).
+    ALL = 0;
+    // Only show output from failed tests.
+    ERRORS = 1;
+    // Show no test output, only the summary.
+    NONE = 2;
+  }
+
+  // Controls how much test output is displayed.
+  TestOutputMode test_output_mode = 18;
 }
 
 message BxlRequest {
