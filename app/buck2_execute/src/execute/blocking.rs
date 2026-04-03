@@ -384,6 +384,8 @@ impl BlockingExecutor for DirectIoExecutor {
 #[derive(Allocative)]
 enum BlockingExecutorFactoryKind {
     Pooled(Arc<BuckBlockingExecutorShared>),
+    // Unused while the https://github.com/facebook/buck2/issues/1282 workaround is in place.
+    #[allow(dead_code)]
     Direct(#[allocative(skip)] Arc<Semaphore>),
 }
 
@@ -396,12 +398,15 @@ pub struct BlockingExecutorFactory {
 
 impl BlockingExecutorFactory {
     pub fn create() -> buck2_error::Result<Self> {
-        let kind = if cfg!(any(target_os = "macos", target_os = "windows")) {
-            // Match the pooled executor's default directory-mutation concurrency.
-            BlockingExecutorFactoryKind::Direct(Arc::new(Semaphore::new(
-                directory_mutation_parallelism(),
-            )))
-        } else {
+        // NOTE: Due to this issue: https://github.com/facebook/buck2/issues/1282
+        // We need to revert DirectIoExecutor as a default to BuckBlockingExecutor on macOS.
+        //
+        //if cfg!(any(target_os = "macos", target_os = "windows")) {
+        //    BlockingExecutorFactoryKind::Direct(Arc::new(Semaphore::new(
+        //        directory_mutation_parallelism(),
+        //    )))
+        //} else
+        let kind = {
             BlockingExecutorFactoryKind::Pooled(Arc::new(
                 BuckBlockingExecutorShared::default_concurrency()?,
             ))
