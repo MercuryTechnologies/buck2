@@ -543,7 +543,7 @@ pub struct Buck2OssReConfiguration {
     pub max_connections: Option<usize>,
     /// Maximum concurrent streams per connection.
     pub max_concurrency_per_connection: Option<usize>,
-    /// Timeout for RPC requests in seconds. Defaults to 60s.
+    /// Timeout for RPC requests in seconds. Defaults to 60s; 0 sets no deadline.
     pub grpc_timeout: u64,
 }
 
