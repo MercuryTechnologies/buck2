@@ -83,6 +83,7 @@ equivalent = "1.0.3"
 erased-serde = "0.4.11"
 faccess = "0.2.4"
 fancy-regex = "0.20.0"
+fastcdc = "4.0.1"
 fbinit = "0.2"
 flate2 = { version = "1.1.11", features = ["rust_backend"], default-features = false }
 fnv = "1.0"

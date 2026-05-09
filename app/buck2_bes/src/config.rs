@@ -246,7 +246,10 @@ where
 {
     let connection = get_trimmed(config, "bes", "connection");
     let re = match connection.as_deref() {
-        Some("re_client") => Some(Buck2OssReConfiguration::from_legacy_config(config)?),
+        Some("re_client") => Some(Buck2OssReConfiguration::from_legacy_config(
+            config,
+            Vec::new(),
+        )?),
         None => None,
         Some(other) => {
             return Err(buck2_error::buck2_error!(

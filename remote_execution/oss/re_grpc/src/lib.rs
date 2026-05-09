@@ -13,8 +13,6 @@ mod digest;
 mod error;
 mod grpc;
 mod metadata;
-mod names;
-mod pool;
 mod request;
 mod response;
 mod stats;

@@ -2589,6 +2589,10 @@ impl DaemonState {
                 10,
                 Arc::new(RemoteExecutionStaticMetadata::from_legacy_config(
                     root_config,
+                    digest_algorithm_families(&init_ctx.daemon_startup_config)?
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                 )?),
                 Some(invocation_paths.re_logs_dir()?),
                 invocation_paths.daemon_working_dir()?,
@@ -2870,6 +2874,17 @@ impl DaemonState {
 fn digest_algorithms(
     startup_config: &DaemonStartupConfig,
 ) -> buck2_error::Result<Vec<DigestAlgorithm>> {
+    digest_algorithm_families(startup_config)?
+        .into_iter()
+        .map(convert_algorithm_kind)
+        .collect()
+}
+
+/// The families of [`digest_algorithms`], by name, which the OSS RE client checks the server's
+/// capabilities against.
+fn digest_algorithm_families(
+    startup_config: &DaemonStartupConfig,
+) -> buck2_error::Result<Vec<DigestAlgorithmFamily>> {
     let default_digest_algorithm =
         buck2_env!("BUCK_DEFAULT_DIGEST_ALGORITHM", type=DigestAlgorithmFamily)?;
 
@@ -2881,7 +2896,7 @@ fn digest_algorithms(
         }
     });
 
-    startup_config
+    Ok(startup_config
         .startup_options
         .digest_algorithms
         .as_ref()
@@ -2893,10 +2908,7 @@ fn digest_algorithms(
         })
         .transpose()
         .buck_error_context("Invalid digest_algorithms")?
-        .unwrap_or_else(|| vec![default_digest_algorithm])
-        .into_iter()
-        .map(convert_algorithm_kind)
-        .collect()
+        .unwrap_or_else(|| vec![default_digest_algorithm]))
 }
 
 fn convert_algorithm_kind(kind: DigestAlgorithmFamily) -> buck2_error::Result<DigestAlgorithm> {

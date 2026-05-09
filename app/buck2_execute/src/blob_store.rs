@@ -1691,6 +1691,7 @@ mod tests {
             10,
             Arc::new(RemoteExecutionStaticMetadata::from_legacy_config(
                 &LegacyBuckConfig::empty(),
+                Vec::new(),
             )?),
             None,
             temp.path().root().to_buf(),
