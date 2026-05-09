@@ -542,7 +542,7 @@ impl Uploader {
             client
                 .get_raw_re_client()
                 .upload(
-                    &metadata,
+                    metadata,
                     UploadRequest {
                         files_with_digest: Some(files),
                         inlined_blobs_with_digest: Some(blobs),

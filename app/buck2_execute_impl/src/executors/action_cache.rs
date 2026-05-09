@@ -156,6 +156,7 @@ async fn query_action_cache_and_download_result(
         );
         return ControlFlow::Continue(manager);
     }
+
     if upload_all_actions {
         if let Err(e) = re_client
             .upload(
