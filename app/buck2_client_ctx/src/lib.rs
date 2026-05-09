@@ -19,6 +19,7 @@ mod agent_detection;
 pub mod agent_invocation_info;
 pub mod argfiles;
 pub mod client_cpu_tracker;
+pub mod bes_results_url;
 pub mod client_ctx;
 pub mod client_metadata;
 mod client_snapshots;

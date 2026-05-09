@@ -28,6 +28,7 @@ use dupe::Dupe;
 use crate::client_ctx::AgentAdvice;
 use crate::client_ctx::BuckSubcommand;
 use crate::client_ctx::ClientCommandContext;
+use crate::bes_results_url;
 use crate::common::BuckArgMatches;
 use crate::common::CommonBuildConfigurationOptions;
 use crate::common::CommonEventLogOptions;
@@ -73,6 +74,7 @@ fn update_events_ctx<T: StreamingCommand>(
     let expect_spans = cmd.should_expect_spans();
 
     let paths = ctx.paths().ok();
+    let bes_results_url = bes_results_url::bes_results_url(paths);
 
     // Need this to get information from one subscriber (event_log)
     // and log it in another (invocation_recorder)
@@ -111,6 +113,7 @@ fn update_events_ctx<T: StreamingCommand>(
         T::COMMAND_NAME,
         console_opts.superconsole_config(),
         health_check_display_reports_receiver,
+        bes_results_url,
     );
     subscribers.push(console_subscriber);
     events_ctx.used_superconsole = used_superconsole;
