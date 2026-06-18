@@ -29,6 +29,7 @@ use buck2_build_api::actions::graph_recorder::HasGraphRecorder;
 use buck2_build_api::actions::impls::run_action_knobs::HasRunActionKnobs;
 use buck2_build_api::actions::impls::run_action_knobs::RunActionKnobs;
 use buck2_build_api::actions::impls::run_action_knobs::WriteActionCacheMode;
+use buck2_build_api::actions::rewind::HasActionRewindTracker;
 use buck2_build_api::build::HasCreateUnhashedSymlinkLock;
 use buck2_build_api::build::detailed_aggregated_metrics::dice::HasDetailedAggregatedMetrics;
 use buck2_build_api::build::detailed_aggregated_metrics::dice::SetDetailedAggregatedMetricsEventsHolder;
@@ -1261,6 +1262,7 @@ impl DiceCommandUpdater<'_, '_> {
                 .map(|cache| cache.store.dupe()),
         );
         data.init_materialization_queue_tracker();
+        data.init_action_rewind_tracker();
         data.set_build_signals(self.build_signals.build_signals.dupe());
         data.set_run_action_knobs(run_action_knobs);
         data.set_graph_recorder(GraphRecorder::default());

@@ -16,6 +16,9 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use buck2_build_api::actions::artifact::get_artifact_fs::GetArtifactFs;
 use buck2_build_api::actions::graph_recorder::with_graph_recording;
+use buck2_build_api::actions::calculation::BuildKey;
+use buck2_build_api::actions::rewind::ActionRewindRequest;
+use buck2_build_api::actions::rewind::HasActionRewindTracker;
 use buck2_build_api::build;
 use buck2_build_api::build::AsyncBuildTargetResultBuilder;
 use buck2_build_api::build::BuildEvent;
@@ -152,6 +155,8 @@ fn expect_build_opts(req: &buck2_cli_proto::BuildRequest) -> &CommonBuildOptions
     req.build_opts.as_ref().expect("should have build options")
 }
 
+const MAX_REPEATED_ACTION_REWINDS: usize = 20;
+
 #[derive(buck2_error::Error, Debug)]
 #[buck2(tag = Input)]
 #[error(
@@ -162,7 +167,7 @@ struct RunArgsMissingSeparator;
 
 async fn build(
     server_ctx: &dyn ServerCommandContextTrait,
-    ctx: DiceTransaction,
+    mut ctx: DiceTransaction,
     request: &buck2_cli_proto::BuildRequest,
 ) -> buck2_error::Result<buck2_cli_proto::BuildResponse> {
     if request.run_args_missing_separator {
@@ -247,8 +252,6 @@ async fn build(
     let build_report_metrics_config = BuildReportMetricsConfig::new(&mut ctx.ctx()).await?;
     let graph_properties = build_report_metrics_config.graph_properties;
 
-    let (streaming_build_result_tx, streaming_build_result_rx) =
-        build::build_report::streaming_build_result_channel(build_opts);
     let streaming_build_report_final_only = request.streaming_build_report_final_only;
 
     let return_run_args = request
@@ -257,54 +260,84 @@ async fn build(
         .is_some_and(|o| o.return_run_args);
     let build_start = Instant::now();
     let build_advice = BuildAdviceContext::new(&server_ctx.buck_settings().invocation, request);
-    let cloned_ctx = ctx.clone(); // build_future does a mutable borrow on the context, so we clone it first
-    let mut dice = ctx.ctx();
-    let build_future = dice.with_linear_recompute(|ctx| {
-        async move {
-            build_targets(
-                ctx,
-                resolved_pattern,
-                target_resolution_config,
-                build_providers,
-                (final_artifact_materializations, final_artifact_uploads).into(),
-                build_opts.fail_fast,
-                MissingTargetBehavior::from_skip(build_opts.skip_missing_targets),
-                build_opts.skip_incompatible_targets,
-                graph_properties.dupe(),
-                return_run_args,
-                timeout_observer.as_ref(),
-                streaming_build_result_tx,
-                streaming_build_report_final_only,
-                build_start,
-                build_advice.as_ref(),
+    // A build whose action lost a generated input from the remote CAS asks, through its error, for
+    // the producing actions to be rewound; the build then runs again on the rewound graph.
+    let mut rewinds = 0;
+    let build_result = loop {
+        let (streaming_build_result_tx, streaming_build_result_rx) =
+            build::build_report::streaming_build_result_channel(build_opts);
+        let cloned_ctx = ctx.clone(); // build_future does a mutable borrow on the context, so we clone it first
+        let build_providers = build_providers.dupe();
+        let resolved_pattern = &resolved_pattern;
+        let target_resolution_config = &target_resolution_config;
+        let timeout_observer = timeout_observer.as_ref();
+        let build_advice = build_advice.as_ref();
+        let build_result = {
+            let mut dice = ctx.ctx();
+            let build_future = dice.with_linear_recompute(|ctx| {
+                async move {
+                    build_targets(
+                        ctx,
+                        resolved_pattern,
+                        target_resolution_config,
+                        build_providers,
+                        (final_artifact_materializations, final_artifact_uploads).into(),
+                        build_opts.fail_fast,
+                        MissingTargetBehavior::from_skip(build_opts.skip_missing_targets),
+                        build_opts.skip_incompatible_targets,
+                        graph_properties.dupe(),
+                        return_run_args,
+                        timeout_observer,
+                        streaming_build_result_tx,
+                        streaming_build_report_final_only,
+                        build_start,
+                        build_advice,
+                    )
+                    .await
+                }
+                .boxed()
+            });
+
+            let event_dispatcher = server_ctx.events().dupe();
+            let build_future = build_future.map(move |result| {
+                let build_succeeded = result.as_ref().is_ok_and(|r| !r.build_failed);
+                send_build_phase_end(&event_dispatcher, SystemTime::now(), build_succeeded);
+                result
+            });
+
+            with_graph_recording(
+                ctx.dupe(),
+                build::build_report::maybe_stream_build_reports(
+                    build_future,
+                    build_opts,
+                    cloned_ctx,
+                    server_ctx.project_root(),
+                    server_ctx.working_dir(),
+                    server_ctx.events().trace_id().dupe(),
+                    graph_properties.dupe(),
+                    streaming_build_result_rx,
+                ),
+                |build_result| graph_incomplete(build_result, build_opts.fail_fast),
             )
-            .await
+            .await?
+        };
+
+        let Some(rewind) = find_action_rewind_request(&build_result) else {
+            break build_result;
+        };
+
+        if rewinds >= MAX_REPEATED_ACTION_REWINDS {
+            break build_result;
         }
-        .boxed()
-    });
+        rewinds += 1;
 
-    let event_dispatcher = server_ctx.events().dupe();
-    let build_future = build_future.map(move |result| {
-        let build_succeeded = result.as_ref().is_ok_and(|r| !r.build_failed);
-        send_build_phase_end(&event_dispatcher, SystemTime::now(), build_succeeded);
-        result
-    });
-
-    let build_result = with_graph_recording(
-        ctx.dupe(),
-        build::build_report::maybe_stream_build_reports(
-            build_future,
-            build_opts,
-            cloned_ctx,
-            server_ctx.project_root(),
-            server_ctx.working_dir(),
-            server_ctx.events().trace_id().dupe(),
-            graph_properties.dupe(),
-            streaming_build_result_rx,
-        ),
-        |build_result| graph_incomplete(build_result, build_opts.fail_fast),
-    )
-    .await?;
+        tracing::info!(
+            rewind_count = rewinds,
+            rewind_actions = rewind.action_keys().len(),
+            "Rewinding DICE action graph after lost remote CAS input"
+        );
+        ctx = apply_action_rewind(ctx, rewind).await?;
+    };
 
     let supplemental_data = compute_build_report_supplemental_data(
         &mut ctx.ctx(),
@@ -331,6 +364,57 @@ async fn build(
         graph_properties,
     )
     .await
+}
+
+fn find_action_rewind_request(build_result: &BuildTargetResult) -> Option<ActionRewindRequest> {
+    fn merge_rewind(request: &mut Option<ActionRewindRequest>, error: &buck2_error::Error) {
+        let Some(found) = error.find_typed_context::<ActionRewindRequest>() else {
+            return;
+        };
+
+        match request {
+            Some(request) => request.merge(&found),
+            None => *request = Some((*found).clone()),
+        }
+    }
+
+    let mut request = None;
+    for errors in build_result.other_errors.values() {
+        for error in errors {
+            merge_rewind(&mut request, error);
+        }
+    }
+
+    for configured in build_result.configured.values().flatten() {
+        for error in &configured.errors {
+            merge_rewind(&mut request, &error.inner);
+        }
+        for output in &configured.outputs {
+            if let Err(error) = &output.inner {
+                merge_rewind(&mut request, error);
+            }
+        }
+    }
+
+    request
+}
+
+async fn apply_action_rewind(
+    ctx: DiceTransaction,
+    rewind: ActionRewindRequest,
+) -> buck2_error::Result<DiceTransaction> {
+    let action_keys = rewind.into_action_keys();
+    let ctx = ctx
+        .update_to_latest(
+            action_keys
+            .iter()
+            .cloned()
+            .map(BuildKey)
+            .collect::<Vec<_>>(),
+        )
+        .await?;
+    ctx.per_transaction_data().set_rewound_actions(&action_keys);
+    Ok(ctx)
 }
 
 async fn process_build_result(
@@ -465,9 +549,9 @@ fn graph_incomplete(result: &BuildTargetResult, fail_fast: bool) -> Option<Incom
 }
 
 async fn build_targets(
-    ctx: LinearRecomputeDiceComputations<'_, '_>,
-    spec: ResolvedPattern<ConfiguredProvidersPatternExtra>,
-    target_resolution_config: TargetResolutionConfig,
+    ctx: &LinearRecomputeDiceComputations<'_, '_>,
+    spec: &ResolvedPattern<ConfiguredProvidersPatternExtra>,
+    target_resolution_config: &TargetResolutionConfig,
     build_providers: Arc<BuildProviders>,
     materialization_and_upload: MaterializationAndUploadContext,
     fail_fast: bool,
@@ -488,14 +572,14 @@ async fn build_targets(
     );
     let fut = match target_resolution_config {
         TargetResolutionConfig::Default(global_cfg_options) => {
-            let spec = spec.convert_pattern().buck_error_context(
+            let spec = spec.clone().convert_pattern().buck_error_context(
                 "Targets with explicit configuration can only be built when the `--target-universe=` flag is provided",
             )?;
             build_targets_with_global_target_platform(
                 &consumer,
-                ctx,
+                *ctx,
                 spec,
-                global_cfg_options,
+                global_cfg_options.dupe(),
                 build_providers,
                 materialization_and_upload,
                 missing_target_behavior,
@@ -527,9 +611,9 @@ async fn build_targets(
 
 async fn build_targets_in_universe(
     event_consumer: &dyn BuildEventConsumer,
-    ctx: LinearRecomputeDiceComputations<'_, '_>,
-    spec: ResolvedPattern<ConfiguredProvidersPatternExtra>,
-    universe: CqueryUniverse,
+    ctx: &LinearRecomputeDiceComputations<'_, '_>,
+    spec: &ResolvedPattern<ConfiguredProvidersPatternExtra>,
+    universe: &CqueryUniverse,
     build_providers: Arc<BuildProviders>,
     materialization_and_upload: MaterializationAndUploadContext,
     graph_properties: GraphPropertiesOptions,
@@ -560,7 +644,7 @@ async fn build_targets_in_universe(
                             .map(|label| {
                                 agent_advice::build_configured_label(
                                     event_consumer,
-                                    ctx,
+                                    *ctx,
                                     materialization_and_upload,
                                     label,
                                     providers_to_build,
