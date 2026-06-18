@@ -15,6 +15,12 @@ def system_noop_dex_toolchain(name, visibility = None):
         visibility = visibility,
     )
 
+def noop_dex_toolchain(name, visibility = None):
+    _dex_toolchain_rule(
+        name = name,
+        visibility = visibility,
+    )
+
 # The version of `desugar_jdk_libs` that `core_library_desugaring` uses, and the SHA-1 of its jars.
 _DESUGAR_JDK_LIBS_VERSION = "2.1.5"
 _DESUGAR_JDK_LIBS_SHA1 = {
