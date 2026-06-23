@@ -71,6 +71,7 @@ use crate::re::download::download_action_results;
 use crate::re::paranoid_download::ParanoidDownloader;
 use crate::storage_resource_exhausted::is_storage_resource_exhausted;
 
+#[allow(clippy::large_enum_variant)]
 enum ReExecuteOutcome {
     Executed(ExecuteResponseWithQueueStats),
     MissingCasInputs(remote_execution::TStatus),
