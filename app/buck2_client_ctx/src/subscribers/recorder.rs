@@ -58,6 +58,8 @@ use buck2_events::BuckEvent;
 use buck2_events::daemon_id::DaemonId;
 use buck2_events::metadata;
 use buck2_events::sink::remote::ScribeConfig;
+#[cfg(not(fbcode_build))]
+use buck2_events::sink::otel::new_otel_event_sink_if_enabled;
 use buck2_events::sink::remote::new_remote_event_sink_if_enabled;
 use buck2_fs::error::IoResultExt;
 use buck2_fs::fs_util;
@@ -2446,6 +2448,19 @@ impl EventSubscriber for InvocationRecorder {
         // Typically initialized already unless the command failed early.
         let fb = buck2_common::fbinit::get_or_init_fbcode_globals();
         let event = self.create_record_event();
+        #[cfg(not(fbcode_build))]
+        {
+            // The OTLP sink is independent of BES: it exports the invocation record as a wide
+            // span to an OpenTelemetry collector, if one is configured. Telemetry must never fail
+            // a command, so an OTLP failure is logged rather than propagated.
+            if let Some(otel_sink) = new_otel_event_sink_if_enabled() {
+                let span = tracing::info_span!("Recording invocation to OpenTelemetry");
+                let _guard = span.enter();
+                if let Err(e) = otel_sink.send_now(event.clone()).await {
+                    tracing::warn!("Failed to export invocation record via OTLP: {e:#}");
+                }
+            }
+        }
         if let Some(scribe_sink) = new_remote_event_sink_if_enabled(
             fb,
             ScribeConfig {
