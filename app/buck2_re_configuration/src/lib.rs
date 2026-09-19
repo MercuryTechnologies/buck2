@@ -506,6 +506,11 @@ pub struct Buck2OssReConfiguration {
     /// Address for RBE Action Cache service. Accepted schemes: grpc, grpcs, http, https, dns,
     /// ipv4, ipv6. If no scheme is provided, TLS is enabled by default.
     pub action_cache_address: Option<String>,
+    /// Whether to use TLS. Unset, TLS follows the address scheme (grpcs, https, or no scheme
+    /// mean TLS). Set, it overrides the scheme: upstream buck2 takes TLS from this key alone,
+    /// and tools that write its config, nsc among them, write `grpc://host:port` next to
+    /// `tls = true`.
+    pub tls: Option<bool>,
     /// Path to a CA certificates bundle. This must be PEM-encoded. If set, this replaces the
     /// default trust roots. If none is set, a default bundle will be used when TLS is enabled by
     /// endpoint scheme.
@@ -638,6 +643,10 @@ impl Buck2OssReConfiguration {
                     property: "action_cache_address",
                 })?
                 .or(default_address),
+            tls: legacy_config.parse(BuckconfigKeyRef {
+                section: BUCK2_RE_CLIENT_CFG_SECTION,
+                property: "tls",
+            })?,
             tls_ca_certs: legacy_config.parse(BuckconfigKeyRef {
                 section: BUCK2_RE_CLIENT_CFG_SECTION,
                 property: "tls_ca_certs",
