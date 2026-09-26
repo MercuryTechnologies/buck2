@@ -10,6 +10,8 @@ rust_library(
         "fbsource//third-party/rust:hex",
         "fbsource//third-party/rust:sha1",
         "fbsource//third-party/rust:sha2",
+        "fbsource//third-party/rust:bytes",
+        "fbsource//third-party/rust:http-body-util",
         "fbsource//third-party/rust:tempfile",
         "fbsource//third-party/rust:tokio-stream",
     ],
