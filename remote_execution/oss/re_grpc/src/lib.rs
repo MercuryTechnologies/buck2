@@ -38,6 +38,7 @@ pub use metadata::*;
 pub use request::*;
 pub use response::*;
 pub use shared_cache::SharedCasCache;
+pub use shared_cache::probe_reflink;
 
 /// The global version of the network stats full of atomics
 #[derive(Default, Debug)]
