@@ -85,6 +85,18 @@ unsafe impl Sync for MallocConf {}
 #[cfg_attr(target_os = "linux", unsafe(export_name = "malloc_conf"))]
 #[cfg_attr(target_os = "macos", unsafe(export_name = "_rjem_malloc_conf"))]
 static MALLOC_CONF: MallocConf = MallocConf(c"narenas:16".as_ptr());
+// The open-source buck build has no fbcode.default_allocator; its static musl
+// release carries jemalloc's C library (see the tikv-jemalloc-sys fixups), and
+// musl's own malloc is much slower under the daemon's allocation pattern.
+#[global_allocator]
+#[cfg(all(
+    target_os = "linux",
+    target_env = "musl",
+    buck_build,
+    not(fbcode_build),
+    not(buck2_memfrag)
+))]
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[global_allocator]
 #[cfg(all(target_os = "windows", not(buck2_memfrag)))]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
