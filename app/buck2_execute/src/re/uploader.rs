@@ -32,6 +32,7 @@ use buck2_directory::directory::entry::DirectoryEntry;
 use buck2_directory::directory::fingerprinted_directory::FingerprintedDirectory;
 use buck2_error::BuckErrorContext;
 use buck2_error::conversion::from_any_with_tag;
+use buck2_error::internal_error;
 use buck2_hash::BuckMutSet;
 use buck2_hash::IntentionallyStdHashMap;
 use dupe::Dupe;
@@ -57,6 +58,7 @@ use crate::materialize::materializer::MaterializationPurpose;
 use crate::materialize::materializer::MaterializeRequest;
 use crate::materialize::materializer::Materializer;
 use crate::materialize::materializer::ReLostInput;
+use crate::materialize::materializer::ReadLease;
 use crate::re::action_identity::ReActionIdentity;
 use crate::re::client::RemoteExecutionClient;
 use crate::re::error::with_error_handler;
@@ -106,6 +108,19 @@ impl UploadPhases {
             digests_missing: self.digests_missing,
         }
     }
+}
+
+/// Files the materializer holds in memory are sent from there when they are
+/// at most this large. A larger one is written to disk and streamed from the
+/// file, so an upload never holds a big decompressed copy in memory.
+const MAX_IN_MEMORY_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
+
+pub struct UploadContents {
+    pub files: Vec<NamedDigest>,
+    pub blobs: Vec<InlinedBlobWithDigest>,
+    pub stats: UploadStats,
+    /// Covers the files in `files` that were materialized for the upload, until it has read them.
+    pub lease: Option<ReadLease>,
 }
 
 struct FindMissing<'a> {
@@ -206,36 +221,20 @@ impl Uploader {
         })
     }
 
-    pub async fn upload(
+    /// Separate from `upload`, and public, so that the deferred materializer's
+    /// tests can see what an upload would send without an RE client. The stats it returns
+    /// carry the materializer phases; `upload` adds the presence check and the write.
+    pub async fn collect_upload_contents<'a>(
         fs: &ProjectRoot,
-        client: &RemoteExecutionClient,
         materializer: &dyn Materializer,
         dir_path: &ProjectRelativePath,
-        input_dir: &ActionImmutableDirectory,
-        blobs: &ActionBlobs,
+        input_dir: &'a ActionImmutableDirectory,
+        mut upload_blobs: Vec<InlinedBlobWithDigest>,
+        mut missing_digests: BuckMutSet<&'a TrackedFileDigest>,
         use_case: RemoteExecutorUseCase,
-        identity: Option<&ReActionIdentity<'_>>,
-    ) -> buck2_error::Result<UploadStats> {
-        let mut start = Instant::now();
-        let FindMissing {
-            mut upload_blobs,
-            mut missing_digests,
-            digests_queried,
-            digests_missing,
-        } = Self::find_missing(client, input_dir, blobs, use_case).await?;
-        let mut phases = UploadPhases {
-            find_missing: Instant::now() - start,
-            digests_queried,
-            digests_missing,
-            ..Default::default()
-        };
-
-        if upload_blobs.is_empty() && missing_digests.is_empty() {
-            return Ok(UploadStats {
-                phases,
-                ..Default::default()
-            });
-        }
+    ) -> buck2_error::Result<UploadContents> {
+        let mut phases = UploadPhases::default();
+        let mut start;
 
         // Find the file paths and directory blobs that need to be uploaded
         let mut upload_files = Vec::new();
@@ -243,6 +242,10 @@ impl Uploader {
         // Track what files should be materialized before we upload.
         let mut artifacts_to_materialize = Vec::new();
         let mut artifact_lost_inputs = Vec::new();
+
+        // Files whose contents the materializer holds in memory, sent as blobs
+        // so they need not be written to disk first.
+        let mut in_memory_files = Vec::new();
 
         if !missing_digests.is_empty() {
             let mut upload_file_paths = Vec::new();
@@ -395,6 +398,20 @@ impl Uploader {
                         artifacts_to_materialize.push((path, ArtifactValue::file(metadata)));
                         artifact_lost_inputs.push(None);
                     }
+                    Err(ArtifactNotMaterializedReason::InMemoryWrite { path, content }) => {
+                        let name = fs.resolve(&path).as_maybe_relativized_str()?.to_owned();
+                        if content.size_bytes() <= MAX_IN_MEMORY_UPLOAD_BYTES {
+                            in_memory_files.push((name, digest, content));
+                        } else {
+                            upload_files.push(NamedDigest {
+                                name,
+                                digest,
+                                ..Default::default()
+                            });
+                            artifacts_to_materialize.push((path, ArtifactValue::file(metadata)));
+                            artifact_lost_inputs.push(None);
+                        }
+                    }
                     Err(
                         ref err @ ArtifactNotMaterializedReason::DeferredMaterializerCorruption {
                             ..
@@ -408,7 +425,7 @@ impl Uploader {
 
         // The upload reads these files; the lease covers it.
         start = Instant::now();
-        let _materialized_lease = if artifacts_to_materialize.is_empty() {
+        let materialized_lease = if artifacts_to_materialize.is_empty() {
             None
         } else {
             let response = materializer
@@ -436,21 +453,58 @@ impl Uploader {
         };
         phases.materialize = Instant::now() - start;
 
+        let mut in_memory_file_sizes = Vec::with_capacity(in_memory_files.len());
+        for (name, digest, content) in in_memory_files {
+            let blob = content
+                .read()
+                .with_buck_error_context(|| format!("Error reading `{name}` for upload"))?;
+            if i64::try_from(blob.len()).ok() != Some(digest.size_in_bytes) {
+                return Err(internal_error!(
+                    "In-memory contents of `{}` are {} bytes, but its digest is {}",
+                    name,
+                    blob.len(),
+                    digest
+                ));
+            }
+            in_memory_file_sizes.push((name, blob.len() as u64));
+            upload_blobs.push(InlinedBlobWithDigest {
+                blob,
+                digest,
+                ..Default::default()
+            });
+        }
+
         // Compute stats of digests we're about to upload so we can report them
-        // to the span end event of this stage of execution.
+        // to the span end event of this stage of execution. Files sent from
+        // memory are counted by their extension as well as among the blobs.
         let stats = {
             let mut stats_by_extension = IntentionallyStdHashMap::new();
-            let mut named_digest_byte_count: u64 = 0;
-            for nd in &upload_files {
+            let named_files = upload_files
+                .iter()
+                .map(|nd| {
+                    let byte_count: u64 = nd.digest.size_in_bytes.try_into().unwrap_or_default();
+                    (nd.name.as_str(), byte_count)
+                })
+                .chain(
+                    in_memory_file_sizes
+                        .iter()
+                        .map(|(name, byte_count)| (name.as_str(), *byte_count)),
+                );
+            for (name, byte_count) in named_files {
                 // Aggregate metrics by file extension.
-                let byte_count: u64 = nd.digest.size_in_bytes.try_into().unwrap_or_default();
-                let extension = extract_file_extension(&nd.name);
+                let extension = extract_file_extension(name);
                 let ext_stats: &mut ReUploadMetrics =
                     stats_by_extension.entry(extension).or_default();
                 ext_stats.digests_uploaded += 1;
                 ext_stats.bytes_uploaded += byte_count;
-                named_digest_byte_count += byte_count;
             }
+            let named_digest_byte_count: u64 = upload_files
+                .iter()
+                .map(|nd| {
+                    let byte_count: u64 = nd.digest.size_in_bytes.try_into().unwrap_or_default();
+                    byte_count
+                })
+                .sum();
             let blob_byte_count: u64 = upload_blobs
                 .iter()
                 .map(|blob| {
@@ -465,18 +519,77 @@ impl Uploader {
                     bytes_uploaded: named_digest_byte_count + blob_byte_count,
                 },
                 by_extension: stats_by_extension,
-                phases: UploadPhases::default(),
+                phases,
             }
         };
+
+        Ok(UploadContents {
+            files: upload_files,
+            blobs: upload_blobs,
+            stats,
+            lease: materialized_lease,
+        })
+    }
+
+    pub async fn upload(
+        fs: &ProjectRoot,
+        client: &RemoteExecutionClient,
+        materializer: &dyn Materializer,
+        dir_path: &ProjectRelativePath,
+        input_dir: &ActionImmutableDirectory,
+        blobs: &ActionBlobs,
+        use_case: RemoteExecutorUseCase,
+        identity: Option<&ReActionIdentity<'_>>,
+    ) -> buck2_error::Result<UploadStats> {
+        let mut start = Instant::now();
+        let FindMissing {
+            upload_blobs,
+            missing_digests,
+            digests_queried,
+            digests_missing,
+        } = Self::find_missing(client, input_dir, blobs, use_case).await?;
+        let find_missing = Instant::now() - start;
+
+        if upload_blobs.is_empty() && missing_digests.is_empty() {
+            return Ok(UploadStats {
+                phases: UploadPhases {
+                    find_missing,
+                    digests_queried,
+                    digests_missing,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+
+        // The lease is held until the upload below has read the files.
+        let UploadContents {
+            files: upload_files,
+            blobs: upload_blobs,
+            mut stats,
+            lease: _materialized_lease,
+        } = Self::collect_upload_contents(
+            fs,
+            materializer,
+            dir_path,
+            input_dir,
+            upload_blobs,
+            missing_digests,
+            use_case,
+        )
+        .await?;
+        stats.phases.find_missing = find_missing;
+        stats.phases.digests_queried = digests_queried;
+        stats.phases.digests_missing = digests_missing;
 
         // Upload
         start = Instant::now();
         if !upload_files.is_empty() || !upload_blobs.is_empty() {
             Self::send(client, use_case, identity, upload_files, upload_blobs).await?;
         };
-        phases.cas_write = Instant::now() - start;
+        stats.phases.cas_write = Instant::now() - start;
 
-        Ok(UploadStats { phases, ..stats })
+        Ok(stats)
     }
 
     /// Uploads whichever of `blobs` the CAS does not hold: the check and the upload `upload`
