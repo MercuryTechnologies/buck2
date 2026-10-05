@@ -78,10 +78,7 @@ impl Buck2TestRunner {
         }
         let run_verdict = receiver
             .map(|spec| async move {
-                let name = format!(
-                    "{}//{}:{}",
-                    spec.target.cell, spec.target.package, spec.target.target
-                );
+                let name = spec.target.label.to_string();
                 let target_handle = spec.target.handle.to_owned();
 
                 let execution_response = self
@@ -127,12 +124,8 @@ impl Buck2TestRunner {
         &self,
         spec: ExternalRunnerSpec,
     ) -> buck2_error::Result<ExecuteResponse> {
-        let suite = format!(
-            "{}//{}:{}",
-            spec.target.cell, spec.target.package, spec.target.target
-        );
         let stage = TestStage::Testing {
-            suite,
+            suite: spec.target.label.to_string(),
             testcases: Vec::new(),
             variant: None,
             repeat_count: None,
