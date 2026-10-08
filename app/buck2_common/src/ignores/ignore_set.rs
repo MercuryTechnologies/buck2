@@ -37,6 +37,8 @@ use regex::Regex;
 use crate::legacy_configs::configs::LegacyBuckConfig;
 use crate::legacy_configs::key::BuckconfigKeyRef;
 
+static GLOB_CHARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*?{\[]").unwrap());
+
 pub fn compute_ignore_set(
     cells: CellResolver,
     configs: &BuckMutMap<CellName, LegacyBuckConfig>,
@@ -80,6 +82,23 @@ impl IgnoreSet {
         self.by_cell
             .get(&cell)
             .is_some_and(|ignore_set| ignore_set.is_match(path))
+    }
+
+    /// Whether everything under `path` is ignored as well as `path` itself, so that a walk can
+    /// skip the directory whole. A glob such as `foo/*` matches the directory `foo/bar` but not
+    /// `foo/bar/baz`, so only the patterns without glob characters answer yes, and only in a
+    /// cell with no `!` pattern, which could un-ignore something under the directory. A
+    /// directory that holds another cell's root is never skipped: that cell's own patterns
+    /// decide what under it is ignored.
+    pub fn ignores_subtree(&self, path: &ProjectRelativePath) -> bool {
+        let (cell, cell_path) = self.cells.split_cell_path(path);
+        self.by_cell
+            .get(&cell)
+            .is_some_and(|ignore_set| ignore_set.ignores_subtree(cell_path))
+            && !self.cells.cells().any(|(_, instance)| {
+                let cell_root = instance.path().as_project_relative_path();
+                cell_root.starts_with(path) && cell_root != path
+            })
     }
 
     /// Whether the `project.ignore` of `config` is the one this set was built from for `cell`.
@@ -156,6 +175,10 @@ struct PerCellIgnoreSet {
     ignored: globset::GlobSet,
     #[allocative(skip)]
     unignored: globset::GlobSet,
+    /// The patterns without glob characters, each of which ignores a path and everything under
+    /// it; empty when the cell has a `!` pattern.
+    #[allocative(skip)]
+    subtrees: globset::GlobSet,
     patterns: IgnorePatterns,
 }
 
@@ -244,8 +267,24 @@ impl PerCellIgnoreSet {
         Ok(Self {
             ignored: Self::build_globset(&patterns.ignored)?,
             unignored: Self::build_globset(&patterns.unignored)?,
+            subtrees: Self::build_subtrees(&patterns)?,
             patterns,
         })
+    }
+
+    /// Build a `GlobSet` of the patterns without glob characters, which `build_globset` turns
+    /// into `{name,name/**}` and so ignore everything under what they match.
+    fn build_subtrees(patterns: &IgnorePatterns) -> Result<globset::GlobSet, globset::Error> {
+        let mut builder = GlobSetBuilder::new();
+        if patterns.unignored.is_empty() {
+            for val in &patterns.ignored {
+                if !GLOB_CHARS.is_match(val) {
+                    let val = globset::escape(val);
+                    builder.add(globset::Glob::new(&format!("{{{val},{val}/**}}"))?);
+                }
+            }
+        }
+        builder.build()
     }
 
     /// Build a `GlobSet` from the given patterns.
@@ -253,8 +292,6 @@ impl PerCellIgnoreSet {
     /// Glob-containing patterns use `literal_separator(true)`, while plain
     /// directory names are turned into `{name,name/**}` matchers.
     fn build_globset(patterns: &[String]) -> Result<globset::GlobSet, globset::Error> {
-        static GLOB_CHARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*?{\[]").unwrap());
-
         let mut builder = GlobSetBuilder::new();
         for val in patterns {
             if GLOB_CHARS.is_match(val) {
@@ -281,6 +318,10 @@ impl PerCellIgnoreSet {
             }
             _ => None,
         }
+    }
+
+    fn ignores_subtree(&self, path: &CellRelativePath) -> bool {
+        self.subtrees.is_match(path.as_str())
     }
 
     /// Whether a pattern ignores the path and no `!` pattern un-ignores it.
@@ -360,5 +401,26 @@ mod tests {
         assert!(set.is_match(ProjectRelativePath::new("a}").unwrap()));
         assert!(set.is_match(ProjectRelativePath::new("a}/x").unwrap()));
         assert!(!set.is_match(ProjectRelativePath::new("a").unwrap()));
+    }
+
+    #[test]
+    fn test_ignores_subtree_only_for_patterns_without_globs() {
+        let set = set(".jj, .claude/worktrees/, gen/*").unwrap();
+        assert!(set.ignores_subtree(p("buck-out")));
+        assert!(set.ignores_subtree(p(".jj")));
+        assert!(set.ignores_subtree(p(".claude/worktrees")));
+        assert!(!set.ignores_subtree(p(".claude")));
+        // `gen/*` ignores `gen/x` but not `gen/x/y`, so `gen/x` is walked.
+        assert!(set.is_match(p("gen/x")));
+        assert!(!set.is_match(p("gen/x/y")));
+        assert!(!set.ignores_subtree(p("gen/x")));
+    }
+
+    /// A `!` pattern could un-ignore something under any directory, so none is skipped whole.
+    #[test]
+    fn test_no_subtree_is_ignored_beside_a_negated_pattern() {
+        let set = set(".jj, !.jj/keep").unwrap();
+        assert!(set.is_match(p(".jj/other")));
+        assert!(!set.ignores_subtree(p(".jj")));
     }
 }
