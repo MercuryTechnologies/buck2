@@ -128,6 +128,10 @@ pub struct ExternalRunnerTestInfo<'v> {
 
     /// Whether test execution results can be read from the remote action cache.
     supports_test_execution_caching: ValueOf<'v, Either<NoneType, bool>>,
+
+    /// How long the test may run, in milliseconds. When set, a test runner uses it in place of its
+    /// own default, so one long test can carry its own limit.
+    timeout_ms: ValueOf<'v, Either<NoneType, i32>>,
 }
 
 /// An `ExternalRunnerTestInfo` kept alive by its owning frozen heap; usable across threads and
@@ -209,6 +213,13 @@ impl<'v> ExternalRunnerTestInfo<'v> {
 
     pub fn worker(&self) -> Option<&'v WorkerInfo<'v>> {
         self.worker.into_option().map(|v| v.as_ref())
+    }
+
+    pub fn timeout_ms(&self) -> Option<u64> {
+        match self.timeout_ms.typed {
+            Either::Left(_) => None,
+            Either::Right(ms) => Some(ms as u64),
+        }
     }
 
     pub fn supports_test_execution_caching(&self) -> bool {
@@ -428,6 +439,11 @@ pub(super) fn visit_env_artifacts<'v>(
 fn validate_external_runner_test_info<'v>(
     info: &ExternalRunnerTestInfo<'v>,
 ) -> buck2_error::Result<()> {
+    if let Either::Right(ms) = info.timeout_ms.typed {
+        if ms <= 0 {
+            return Err(internal_error!("`timeout_ms` must be positive, got {ms}"));
+        }
+    }
     check_required_local_resources(
         info.local_resources.into_option(),
         info.required_local_resources.into_option(),
@@ -478,6 +494,7 @@ fn external_runner_test_info_creator(globals: &mut GlobalsBuilder) {
             'v,
             Either<NoneType, bool>,
         >,
+        #[starlark(require = named, default = NoneType)] timeout_ms: ValueOf<'v, Either<NoneType, i32>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<ValueOf<'v, ExternalRunnerTestInfo<'v>>> {
         let group = exec_group
@@ -504,6 +521,7 @@ fn external_runner_test_info_creator(globals: &mut GlobalsBuilder) {
             required_local_resources,
             worker,
             supports_test_execution_caching,
+            timeout_ms,
         };
         validate_external_runner_test_info(&res)?;
         Ok(eval.heap().alloc(res))
