@@ -907,6 +907,7 @@ impl TenantState {
                     root_config,
                     file_watcher_ignores,
                     dep_file_cache.dupe(),
+                    None,
                 )
                 .with_buck_error_context(|| {
                     format!(

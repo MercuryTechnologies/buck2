@@ -445,6 +445,18 @@ impl FileChangeTracker {
         Ok(())
     }
 
+    /// Adds everything `other` recorded: what changed while no daemon ran, found by comparing
+    /// a resumed daemon's files with its suspended snapshot, and what its watcher reported since.
+    pub fn merge(&mut self, other: FileChangeTracker) {
+        self.files_to_dirty.extend(other.files_to_dirty);
+        self.dirs_to_dirty.extend(other.dirs_to_dirty);
+        self.paths_to_dirty.extend(other.paths_to_dirty);
+        self.checks_to_dirty.extend(other.checks_to_dirty);
+        self.maybe_modified_dirs.extend(other.maybe_modified_dirs);
+        self.dir_trees_added_or_removed
+            .extend(other.dir_trees_added_or_removed);
+    }
+
     fn entry_added_or_removed(&mut self, path: IProjectRelativePath) {
         self.paths_to_dirty.insert(IoPathMetadataKey(path));
         self.checks_to_dirty.insert(PathCheckKey(path));
