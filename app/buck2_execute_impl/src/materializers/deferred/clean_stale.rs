@@ -1669,7 +1669,7 @@ fn create_clean_fut<T: IoHandler>(
                     return CleanPathOutcome::Interrupted(size);
                 }
                 if let Err(error) = io
-                    .upload_materialized_artifact(path.clone(), upload.entry.dupe(), info.dupe())
+                    .upload_materialized_artifact(path.clone(), upload.entry.dupe(), info.dupe(), false)
                     .await
                 {
                     return CleanPathOutcome::UploadFailed { size, error };

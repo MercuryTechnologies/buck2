@@ -74,6 +74,7 @@ pub(crate) async fn hydration_command(
         dep_files,
         eviction_gate,
         subcommand,
+        portable: req.portable.unwrap_or(false),
     };
     let server_ctx: &dyn ServerCommandContextTrait = ctx;
     let start_event = server_ctx
@@ -123,6 +124,8 @@ struct HydrationServerCommand {
     /// the engine.
     eviction_gate: Arc<EvictionGate>,
     subcommand: HydrationSubcommand,
+    /// `suspend --portable`.
+    portable: bool,
 }
 
 impl HydrationServerCommand {
@@ -167,6 +170,7 @@ impl HydrationServerCommand {
                     project_root: server_ctx.project_root(),
                     cache_dir: repo.paths.cache_dir_path().into_path_buf(),
                     buck_out: repo.paths.buck_out_path().into_path_buf(),
+                    portable: self.portable,
                 })
                 .await?;
                 Ok(buck2_cli_proto::HydrationResponse {
