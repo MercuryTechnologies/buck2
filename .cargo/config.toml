@@ -21,6 +21,16 @@ rustflags = ["--cfg", "tokio_unstable"]
 # @oss-disable: rev = "f73ddb1002d51ae74c1b41670fae56bd5896b7a3"
 # @oss-disable: replace-with = "vendored-sources"
 
+# @oss-disable: [source."git+https://github.com/MercuryTechnologies/grpc-rust.git?rev=07fd98f0b9c1b8d76bcf29f7c04527b26ee62bac"]
+# @oss-disable: git = "https://github.com/MercuryTechnologies/grpc-rust.git"
+# @oss-disable: rev = "07fd98f0b9c1b8d76bcf29f7c04527b26ee62bac"
+# @oss-disable: replace-with = "vendored-sources"
+
+# @oss-disable: [source."git+https://github.com/MercuryTechnologies/hyper.git?rev=c32cafeea14f28c8f760debb3c8e6b7735077794"]
+# @oss-disable: git = "https://github.com/MercuryTechnologies/hyper.git"
+# @oss-disable: rev = "c32cafeea14f28c8f760debb3c8e6b7735077794"
+# @oss-disable: replace-with = "vendored-sources"
+
 # @oss-disable: [source."git+https://github.com/rust-lang/backtrace-rs?rev=df979dcf80027eb047d7bb9e0874710c15009f31"]
 # @oss-disable: git = "https://github.com/rust-lang/backtrace-rs"
 # @oss-disable: rev = "df979dcf80027eb047d7bb9e0874710c15009f31"
