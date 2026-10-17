@@ -983,7 +983,7 @@ impl TenantState {
                     root_config,
                     file_watcher_ignores.clone(),
                     dep_file_cache.dupe(),
-                    Some(image.watcher()),
+                    Some(image.resume_input(paths.project_root())),
                 )
                 .inspect_err(|e| tracing::warn!("Resuming the file watcher failed: {e:#}"))
                 .inspect(|_| {

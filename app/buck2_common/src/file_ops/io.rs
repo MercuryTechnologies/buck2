@@ -500,6 +500,26 @@ impl FileChangeTracker {
         self.dir_trees_added_or_removed.insert(path);
     }
 
+    /// The file contents and directory listings this tracker dirties, as sorted path strings,
+    /// for tests that assert the exact set a file watcher reports.
+    #[doc(hidden)]
+    pub fn testing_dirtied(&self) -> (Vec<String>, Vec<String>) {
+        let mut files: Vec<String> = self
+            .files_to_dirty
+            .iter()
+            .map(|k| k.0.to_string())
+            .collect();
+        let mut dirs: Vec<String> = self
+            .dirs_to_dirty
+            .iter()
+            .map(|k| k.0.to_string())
+            .collect();
+        files.sort();
+        dirs.sort();
+        dirs.dedup();
+        (files, dirs)
+    }
+
     /// The paths reported with `dir_tree_added_or_removed`, for the tests of a file watcher.
     pub fn testing_dir_trees_added_or_removed(&self) -> Vec<IProjectRelativePath> {
         let mut paths: Vec<_> = self.dir_trees_added_or_removed.iter().copied().collect();

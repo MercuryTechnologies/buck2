@@ -2684,6 +2684,8 @@ dependencies = [
  "pagable",
  "regex",
  "serde",
+ "sha1 0.11.0",
+ "starlark_map",
  "tempfile",
  "tokio",
  "tracing",
