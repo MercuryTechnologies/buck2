@@ -182,7 +182,9 @@ def translate_target(target: str, ctx = None) -> str:
         # This cell is explicitly root. Don't touch
         return target
 
-    resolved_cell = ctx.cells.active if cell == "" else cell
+    # The cell of the BUCK file being processed, asked for at call time.
+    active_cell = ctx.cells.active or native.get_cell_name()
+    resolved_cell = active_cell if cell == "" else cell
     internal_cell = ctx.cells.internal if resolved_cell == ctx.cells.root else resolved_cell
 
     if internal_cell == ctx.cells.internal:
