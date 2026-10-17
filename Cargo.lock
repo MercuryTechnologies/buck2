@@ -4723,6 +4723,7 @@ dependencies = [
  "pagable_storage",
  "parking_lot 0.13.0",
  "pin-project",
+ "postcard",
  "ref-cast",
  "scopeguard",
  "serde",

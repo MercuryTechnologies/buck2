@@ -226,6 +226,12 @@ impl StateProcessor {
             } => {
                 self.state.rehydrate(key, data_key, hydrated);
             }
+            StateRequest::DumpHead { v, resp } => {
+                resp.send(self.state.dump_head(v), replies);
+            }
+            StateRequest::RestoreHead { restore, resp } => {
+                resp.send(self.state.restore_head(restore), replies);
+            }
             StateRequest::Metrics { resp } => {
                 resp.send(self.state.metrics(), replies);
             }
