@@ -941,10 +941,11 @@ impl TenantState {
             ResumePrep::Ready(image) => {
                 let dice = dice_manager.unsafe_dice();
                 let outcome = match image.restore(dice, root, &*materializer).await {
-                    Ok((stats, artifacts, timings)) => ResumeOutcome::Resumed {
-                        stats,
-                        artifacts,
-                        timings,
+                    Ok(restored) => ResumeOutcome::Resumed {
+                        stats: restored.stats,
+                        artifacts: restored.artifacts,
+                        timings: restored.timings,
+                        dirtied_local_actions: restored.dirtied_local_actions,
                     },
                     Err(reason) => {
                         crate::daemon::dice::initial_commit(dice, root).await?;

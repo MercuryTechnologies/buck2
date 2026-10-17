@@ -102,6 +102,7 @@ pub mod errors;
 pub mod execute;
 pub mod graph_recorder;
 pub mod impls;
+pub mod local_actions;
 pub mod query;
 pub mod registry;
 pub mod rewind;

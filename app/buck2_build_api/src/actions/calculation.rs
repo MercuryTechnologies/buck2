@@ -88,6 +88,7 @@ use crate::actions::execute::action_executor::HasActionExecutor;
 use crate::actions::graph_recorder::DirectProducers;
 use crate::actions::graph_recorder::HasGraphRecorder;
 use crate::actions::impls::run_action_knobs::HasRunActionKnobs;
+use crate::actions::local_actions::LocalActions;
 use crate::actions::rewind::ActionRewindRequest;
 use crate::actions::rewind::HasActionRewindTracker;
 use crate::actions::rewind::value_holds_digest;
@@ -248,6 +249,16 @@ async fn build_action_no_redirect_impl(
         spans,
         waiting_data: action_execution_data.waiting_data,
     })?;
+
+    if LocalActions::ran_here(
+        action_execution_data
+            .action_result
+            .is_ok()
+            .then_some(execution_metrics.execution_kind),
+    ) && let Some(local) = LocalActions::of(ctx.global_data())
+    {
+        local.record(action.key());
+    }
 
     ctx.action_executed(execution_metrics)?;
 
