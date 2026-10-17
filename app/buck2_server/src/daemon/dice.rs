@@ -199,7 +199,7 @@ impl TenantDiceProvider {
         data: DiceData,
     ) -> buck2_error::Result<(Arc<ConcurrencyHandler>, BranchId)> {
         let (manager, root, _) = self
-            .create_with_lifetime_guard(configuration, data, None, None)
+            .create_with_lifetime_guard(configuration, data, None, None, false)
             .await?;
         Ok((manager, root))
     }
@@ -210,6 +210,10 @@ impl TenantDiceProvider {
         data: DiceData,
         lifetime_guard: Option<Arc<dyn Send + Sync>>,
         memory_pressure: Option<watch::Receiver<bool>>,
+        // The tenant will replay a suspended image onto the root before anything else is
+        // committed to it, and then commit what [`initial_commit`] commits only if the replay
+        // fails.
+        resuming: bool,
     ) -> buck2_error::Result<(Arc<ConcurrencyHandler>, BranchId, Arc<EvictionGate>)> {
         let computation_configuration = ComputationConfiguration::from_data(&data);
         let (dice, eviction_gate) = match self {
@@ -260,12 +264,20 @@ impl TenantDiceProvider {
         let root = dice.new_root_with_data(data).await;
         let manager =
             ConcurrencyHandler::new_owned_with_lifetime_guard(dice.dupe(), root, lifetime_guard);
-        let mut updater = dice.updater(root);
-        updater.set_none_cell_resolver()?;
-        updater.set_none_legacy_config_external_data()?;
-        updater.commit().await;
+        if !resuming {
+            initial_commit(&dice, root).await?;
+        }
         Ok((manager, root, eviction_gate))
     }
+}
+
+/// What a new root starts with before the first command injects anything.
+pub(crate) async fn initial_commit(dice: &Arc<Dice>, root: BranchId) -> buck2_error::Result<()> {
+    let mut updater = dice.updater(root);
+    updater.set_none_cell_resolver()?;
+    updater.set_none_legacy_config_external_data()?;
+    updater.commit().await;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -166,6 +166,9 @@ use crate::daemon::tenting_provider::create_tenting_acl_provider;
 use crate::paging::EvictionGate;
 use crate::paging::PageOutThresholds;
 use crate::snapshot::DepFileDbSizeSampler;
+use crate::suspend::ResumeOutcome;
+use crate::suspend::ResumePrep;
+use crate::suspend::SuspendIdentity;
 
 /// For a buckd process there is a single DaemonState created at startup and never destroyed.
 #[derive(Allocative)]
@@ -422,6 +425,12 @@ pub struct RepoState {
     /// (`buck2.persistent_workers_across_commands`). The first such command creates it.
     #[allocative(skip)]
     shared_worker_pool: parking_lot::Mutex<Option<Arc<WorkerPool>>>,
+
+    /// What an image must match to be resumed by this tenant, `Some` iff `hydration.suspend`.
+    pub(crate) suspend: Option<SuspendIdentity>,
+
+    /// What this tenant's start did about a suspended image.
+    pub(crate) resume_outcome: ResumeOutcome,
 }
 
 struct TenantStateInit<'a> {
@@ -652,7 +661,46 @@ impl TenantState {
             ));
         }
         let cache_dir_path = paths.cache_dir_path();
-        let valid_cache_dirs = paths.valid_cache_dirs();
+        let mut valid_cache_dirs = paths.valid_cache_dirs();
+
+        // A suspended image is checked before anything else touches the cache. One that is not
+        // resumed is deleted by the wipe below, with the paging store it names.
+        let suspend_identity = init_ctx
+            .daemon_startup_config
+            .startup_options
+            .hydration
+            .as_ref()
+            .and_then(|h| h.suspend.clone())
+            .map(|config| {
+                SuspendIdentity::new(
+                    config,
+                    &init_ctx.daemon_startup_config,
+                    root_config,
+                    paths.project_root(),
+                    paths.isolation().as_str(),
+                )
+            })
+            .transpose()?;
+        let resume_prep = match &suspend_identity {
+            Some(identity) => crate::suspend::prepare_resume(cache_dir_path.as_path(), identity),
+            None => ResumePrep::None,
+        };
+        // A shared engine serves other repositories' roots from one paging store, which a
+        // tenant's image does not describe.
+        let resume_prep = match resume_prep {
+            ResumePrep::Ready(..) if init_ctx.daemon_startup_config.startup_options.share_dice => {
+                ResumePrep::Refused(
+                    "the daemon shares one DICE engine across repositories \
+                     (`buck2.share_dice`), which a suspended image does not describe"
+                        .to_owned(),
+                )
+            }
+            prep => prep,
+        };
+        if let ResumePrep::Ready(..) = &resume_prep {
+            valid_cache_dirs.push(FileName::unchecked_new(crate::suspend::DICE_STATE_DIR));
+            valid_cache_dirs.push(FileName::unchecked_new(crate::suspend::IMAGE_DIR));
+        }
 
         let disk_state_core =
             disk_state::selected_by(&init_ctx.daemon_startup_config.startup_options);
@@ -870,7 +918,7 @@ impl TenantState {
         let tenting_acl_provider = create_tenting_acl_provider(fb, paths.project_root());
 
         tracing::info!("Constructing DICE...");
-        let (dice_manager, _root, eviction_gate) = init_ctx
+        let (dice_manager, root, eviction_gate) = init_ctx
             .construct_dice(TenantDiceInputs {
                 io: io.dupe(),
                 digest_config,
@@ -883,12 +931,39 @@ impl TenantState {
                 memory_pressure: shared
                     .memory_tracker
                     .map(|tracker| tracker.memory_pressure()),
+                resuming: matches!(resume_prep, ResumePrep::Ready(..)),
             })
             .await?;
+
+        let (resume_outcome, resumed_image) = match resume_prep {
+            ResumePrep::None => (ResumeOutcome::NoImage, None),
+            ResumePrep::Refused(reason) => (ResumeOutcome::Cold { reason }, None),
+            ResumePrep::Ready(image) => {
+                let dice = dice_manager.unsafe_dice();
+                let outcome = match image.restore(dice, root, &*materializer).await {
+                    Ok((stats, artifacts, timings)) => ResumeOutcome::Resumed {
+                        stats,
+                        artifacts,
+                        timings,
+                    },
+                    Err(reason) => {
+                        crate::daemon::dice::initial_commit(dice, root).await?;
+                        ResumeOutcome::Cold { reason }
+                    }
+                };
+                image.discard();
+                let resumed = outcome.is_resumed();
+                (outcome, resumed.then_some(image))
+            }
+        };
+        tracing::info!("Suspended state: {}", resume_outcome.describe());
 
         let dep_file_cache = create_dep_file_cache();
         eviction_gate.add_dep_files(&dep_file_cache);
 
+        // A resumed graph's file reads are relative to the suspended watcher's baseline and
+        // snapshot. Should the watcher fail to resume, a fresh one has a new baseline, which
+        // invalidates every file read the image carried: correct, if no faster than cold.
         let file_watcher = if init_ctx.in_process
             && root_config
                 .get(BuckconfigKeyRef {
@@ -900,8 +975,22 @@ impl TenantState {
             None
         } else {
             tracing::info!("Creating file watcher...");
-            Some(
-                <dyn FileWatcher>::new(
+            let resumed_watcher = match &resumed_image {
+                Some(image) => <dyn FileWatcher>::new(
+                    fb,
+                    paths.project_root(),
+                    root_config,
+                    file_watcher_ignores.clone(),
+                    dep_file_cache.dupe(),
+                    Some(image.watcher()),
+                )
+                .inspect_err(|e| tracing::warn!("Resuming the file watcher failed: {e:#}"))
+                .ok(),
+                None => None,
+            };
+            Some(match resumed_watcher {
+                Some(watcher) => watcher,
+                None => <dyn FileWatcher>::new(
                     fb,
                     paths.project_root(),
                     root_config,
@@ -915,7 +1004,7 @@ impl TenantState {
                         paths.project_root()
                     )
                 })?,
-            )
+            })
         };
 
         // TODO(bobyf): Eagerly sync the file watcher here once the DICE commit panic is fixed.
@@ -1046,6 +1135,8 @@ impl TenantState {
                 .roll(),
             page_out_on_idle,
             shared_worker_pool: parking_lot::Mutex::new(None),
+            suspend: suspend_identity,
+            resume_outcome,
         });
 
         #[cfg(fbcode_build)]

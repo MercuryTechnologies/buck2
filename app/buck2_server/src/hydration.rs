@@ -30,12 +30,15 @@ use buck2_server_ctx::ctx::ServerCommandDiceContext;
 use buck2_server_ctx::partial_result_dispatcher::NoPartialResult;
 use buck2_server_ctx::partial_result_dispatcher::PartialResultDispatcher;
 use dice::Dice;
+use dice::DiceTransaction;
 use dice::PagableStatus;
 use dupe::Dupe;
 use starlark::pagable::starlark_deserialization_state_retained_bytes;
 use starlark::pagable::starlark_serialization_state_retained_bytes;
 
+use crate::active_commands::is_only_active_command;
 use crate::ctx::ServerCommandContext;
+use crate::daemon::state::TenantState;
 use crate::paging::EvictionGate;
 use crate::paging::evict_backed_measured;
 use crate::paging::evict_lru_measured;
@@ -61,10 +64,13 @@ pub(crate) async fn hydration_command(
         // A manual page-out or page-in supersedes the idle page-out, and must not use the storage
         // while a cancelled one drains: the drain discards rows not yet written.
         HydrationSubcommand::PageOut | HydrationSubcommand::PageIn => stop_idle_page_out().await,
+        // An idle page-out would race the suspend's own.
+        HydrationSubcommand::Suspend => stop_idle_page_out().await,
         _ => {}
     }
     let command = HydrationServerCommand {
         dice,
+        tenant: ctx.base_context.tenant.dupe(),
         dep_files,
         eviction_gate,
         subcommand,
@@ -76,14 +82,16 @@ pub(crate) async fn hydration_command(
     TracingLogFile::refresh()?;
     span_async(start_event, async {
         let result = match subcommand {
-            HydrationSubcommand::PageOut | HydrationSubcommand::PageIn => {
+            HydrationSubcommand::PageOut
+            | HydrationSubcommand::PageIn
+            | HydrationSubcommand::Suspend => {
                 server_ctx
                     .with_dice_ctx_maybe_exclusive(
                         |server_ctx, ctx| {
                             ctx.per_transaction_data()
                                 .get_materializer()
                                 .log_materializer_state(server_ctx.events());
-                            command.execute(server_ctx)
+                            command.execute(server_ctx, Some(ctx))
                         },
                         Some("hydration".to_owned()),
                     )
@@ -93,8 +101,9 @@ pub(crate) async fn hydration_command(
             // whose payload reads would age the working set being inspected or reclaimed.
             HydrationSubcommand::Status
             | HydrationSubcommand::Evict
-            | HydrationSubcommand::EvictLru => {
-                ctx.with_shared_command_lock(command.execute(server_ctx))
+            | HydrationSubcommand::EvictLru
+            | HydrationSubcommand::ResumeStatus => {
+                ctx.with_shared_command_lock(command.execute(server_ctx, None))
                     .await
             }
         };
@@ -106,6 +115,8 @@ pub(crate) async fn hydration_command(
 
 struct HydrationServerCommand {
     dice: Arc<Dice>,
+    /// For `suspend`, what the tenant's image is made of, and for `resume`, what its start did.
+    tenant: Arc<TenantState>,
     /// The tenant's, for what `status` reports.
     dep_files: Arc<dyn DepFileCache>,
     /// The engine's, which a page-out and an eviction go through: they cover every tenant on
@@ -115,11 +126,62 @@ struct HydrationServerCommand {
 }
 
 impl HydrationServerCommand {
+    /// `ctx` is the command's transaction, which `suspend` writes the image of; only the
+    /// subcommands run under `with_dice_ctx_maybe_exclusive` have one.
     async fn execute(
         &self,
         server_ctx: &dyn ServerCommandContextTrait,
+        ctx: Option<DiceTransaction>,
     ) -> buck2_error::Result<buck2_cli_proto::HydrationResponse> {
         match self.subcommand {
+            HydrationSubcommand::Suspend => {
+                let repo = &self.tenant.repo;
+                let identity = repo.suspend.as_ref().ok_or_else(|| {
+                    buck2_error::buck2_error!(
+                        ErrorTag::Input,
+                        "`buck2 suspend` needs `hydration.suspend = true`"
+                    )
+                })?;
+                let file_watcher = repo.file_watcher.as_ref().ok_or_else(|| {
+                    buck2_error::buck2_error!(
+                        ErrorTag::Input,
+                        "`buck2 suspend` needs a file watcher, and this in-process daemon runs \
+                         without one (set `buck2.file_watcher`)"
+                    )
+                })?;
+                let ctx = ctx.ok_or_else(|| {
+                    buck2_error::internal_error!("`buck2 suspend` runs with a DICE transaction")
+                })?;
+                if !is_only_active_command(server_ctx.events().trace_id()) {
+                    return Err(buck2_error::buck2_error!(
+                        ErrorTag::Input,
+                        "`buck2 suspend` cannot run beside another command"
+                    ));
+                }
+                let summary = crate::suspend::suspend(crate::suspend::SuspendInputs {
+                    identity,
+                    dice: &self.dice,
+                    transaction: &ctx,
+                    file_watcher: &**file_watcher,
+                    materializer: &*repo.materializer,
+                    project_root: server_ctx.project_root(),
+                    cache_dir: repo.paths.cache_dir_path().into_path_buf(),
+                    buck_out: repo.paths.buck_out_path().into_path_buf(),
+                })
+                .await?;
+                Ok(buck2_cli_proto::HydrationResponse {
+                    summary: Some(summary),
+                    ..Default::default()
+                })
+            }
+            HydrationSubcommand::ResumeStatus => {
+                let outcome = &self.tenant.repo.resume_outcome;
+                Ok(buck2_cli_proto::HydrationResponse {
+                    summary: Some(outcome.describe()),
+                    resumed: Some(outcome.is_resumed()),
+                    ..Default::default()
+                })
+            }
             HydrationSubcommand::PageOut => {
                 // Never cancelled: holds the exclusive command lock.
                 let (result, summary) = page_out_measured(

@@ -374,6 +374,11 @@ pub(crate) struct TenantDiceInputs<'a> {
     pub(crate) provider: &'a TenantDiceProvider,
     pub(crate) lifetime_guard: Option<Arc<dyn Send + Sync>>,
     pub(crate) memory_pressure: Option<watch::Receiver<bool>>,
+    /// The tenant will replay a suspended image onto its new root before anything else is
+    /// committed to it, and commits what [`initial_commit`] does only if the replay fails.
+    ///
+    /// [`initial_commit`]: crate::daemon::dice::initial_commit
+    pub(crate) resuming: bool,
 }
 
 impl TenantStateInitPreferences {
@@ -391,6 +396,7 @@ impl TenantStateInitPreferences {
             provider,
             lifetime_guard,
             memory_pressure,
+            resuming,
         } = inputs;
         let hydration = self
             .daemon_startup_config
@@ -435,6 +441,7 @@ impl TenantStateInitPreferences {
                 memory_pressure.filter(|_| {
                     hydration.is_some_and(|h| h.eviction_policy.evicts_on_memory_pressure())
                 }),
+                resuming,
             )
             .await
     }
@@ -465,6 +472,11 @@ impl Interceptor for BuckCheckAuthTokenInterceptor {
 
 #[derive(Allocative)]
 pub(crate) struct BuckdServerData {
+    /// The MANIFEST of an image `buck2 suspend` wrote, until the client's kill ends the daemon.
+    /// A command that starts in between could change what the image describes, so it deletes
+    /// the MANIFEST first; status and kill still answer.
+    #[allocative(skip)]
+    suspended_image: parking_lot::Mutex<Option<std::path::PathBuf>>,
     #[allocative(skip)]
     process_info: DaemonProcessInfo,
     base_daemon_constraints: buck2_cli_proto::DaemonConstraints,
@@ -908,6 +920,7 @@ impl BuckdServer {
             *DAEMON_SHUTDOWN.lock() = Arc::downgrade(&daemon_shutdown);
         }
         let api_server = BuckdServer(Arc::new(BuckdServerData {
+            suspended_image: parking_lot::Mutex::new(None),
             process_info,
             base_daemon_constraints,
             enable_trace_io,
@@ -1061,6 +1074,12 @@ impl BuckdServer {
             )?);
 
             command.pre_run(self)?;
+            if let Some(manifest) = self.0.suspended_image.lock().take() {
+                tracing::warn!(
+                    "A command started after `buck2 suspend`; its image is no longer valid"
+                );
+                drop(std::fs::remove_file(manifest));
+            }
 
             let daemon_state = self.0.daemon_state.dupe();
             let trace_id = client_ctx.trace_id.parse()?;
@@ -1961,11 +1980,32 @@ impl DaemonApi for BuckdServer {
         &self,
         req: Request<HydrationRequest>,
     ) -> Result<Response<ResponseStream>, Status> {
+        let suspend =
+            req.get_ref().subcommand == buck2_cli_proto::HydrationSubcommand::Suspend as i32;
+        let data = self.0.dupe();
         self.run_streaming(
             req,
             HydrationCommandOptions,
-            |context, partial_result_dispatcher, req| {
-                hydration_command(context, partial_result_dispatcher, req).boxed()
+            move |context, partial_result_dispatcher, req| {
+                async move {
+                    let manifest = crate::suspend::manifest_path(
+                        context
+                            .base_context
+                            .tenant
+                            .repo
+                            .paths
+                            .cache_dir_path()
+                            .as_path(),
+                    );
+                    let result = hydration_command(context, partial_result_dispatcher, req).await;
+                    if suspend && result.is_ok() {
+                        // The image describes the daemon as it is now, until the client's kill
+                        // ends it: a command that starts first invalidates it.
+                        *data.suspended_image.lock() = Some(manifest);
+                    }
+                    result
+                }
+                .boxed()
             },
         )
         .await
