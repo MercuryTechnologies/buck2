@@ -58,7 +58,7 @@ pub(crate) static UNSORTED_METHODS: MemberTable<AnalysisActions> = {
         #[starlark(require = pos)] prefix: &str,
         #[starlark(require = pos, default = NoneType)] filename: NoneOr<&str>,
         #[starlark(require = named, default = false)] dir: bool,
-        #[starlark(require = named, default = true)] has_content_based_path: bool,
+        #[starlark(require = named, default = false)] has_content_based_path: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<ValueOf<'v, StarlarkArtifactView<'v>>> {
         // We take either one or two positional arguments, namely (filename) or (prefix, filename).
