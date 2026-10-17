@@ -140,6 +140,30 @@ pub struct Hydration {
         overridable_in(CommandLine, LocalSettings)
     )]
     projection_fingerprints: Option<bool>,
+    /// Whether `buck2 suspend` may write the daemon's state to disk and a later daemon resume
+    /// from it. Needs `enable_paging` and `page_out_policy = once_per_value`.
+    #[setting(
+        internal_default = false,
+        oss_default = false,
+        overridable_in(CommandLine, LocalSettings)
+    )]
+    suspend: Option<bool>,
+    /// A suspended daemon whose paging store is larger than this many GiB is not resumed: the
+    /// store only grows, and a cold start is how it is reclaimed.
+    #[setting(
+        internal_default = 50,
+        oss_default = 50,
+        overridable_in(CommandLine, LocalSettings)
+    )]
+    suspend_max_db_gb: Option<u64>,
+    /// Environment variables, beyond the built-in per-run ones, whose values may differ
+    /// between the suspended daemon and the resumed one.
+    #[setting(
+        internal_default = Vec::new(),
+        oss_default = Vec::new(),
+        overridable_in(CommandLine, LocalSettings)
+    )]
+    suspend_env_ignore: Option<Vec<String>>,
 }
 
 impl Hydration {
@@ -179,6 +203,9 @@ mod tests {
         );
         assert!(hydration.key_read_ahead());
         assert!(hydration.projection_fingerprints());
+        assert!(!hydration.suspend());
+        assert_eq!(hydration.suspend_max_db_gb(), 50);
+        assert!(hydration.suspend_env_ignore().is_empty());
         assert!(
             hydration.page_out_on_idle_applies_to_isolation_dir(
                 FileName::new(DEFAULT_ISOLATION_DIR)

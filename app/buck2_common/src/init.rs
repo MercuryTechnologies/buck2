@@ -459,24 +459,63 @@ pub struct HydrationConfig {
     pub page_out_policy: PageOutPolicy,
     /// When the values a page-out writes leave memory; see [`EvictionPolicy`].
     pub eviction_policy: EvictionPolicy,
+    /// `buck2 suspend` and resume, `Some` when `hydration.suspend` is true. Part of the startup config, so turning it on or off
+    /// restarts the daemon.
+    pub suspend: Option<SuspendConfig>,
+}
+
+/// Settings for `buck2 suspend` and resuming from what it wrote.
+#[derive(Allocative, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SuspendConfig {
+    /// A suspended daemon whose paging store is larger than this many GiB is not resumed
+    /// (`hydration.suspend_max_db_gb`): the store only grows, and a cold start is how it
+    /// is reclaimed.
+    pub max_db_gb: u64,
+    /// Environment variables, beyond the built-in per-run ones, whose values may differ
+    /// between the suspended daemon and the resumed one (`hydration.suspend_env_ignore`).
+    pub env_ignore: Vec<String>,
 }
 
 impl HydrationConfig {
     /// Returns `None` when the Buck settings do not enable paging.
-    fn from_settings(settings: &DaemonBuckSettings) -> Option<Self> {
+    fn from_settings(settings: &DaemonBuckSettings) -> buck2_error::Result<Option<Self>> {
         let hydration = &settings.hydration;
         let page_out_on_idle = hydration.page_out_on_idle();
-        if !(page_out_on_idle || hydration.enable_paging()) {
-            return None;
+        let enabled = page_out_on_idle || hydration.enable_paging();
+        let page_out_policy = hydration.page_out_policy();
+        if hydration.suspend() {
+            // A suspend writes what paging does not; it needs paging to have written the rest,
+            // and every value it reads back again to have a row.
+            if !enabled {
+                return Err(buck2_error::buck2_error!(
+                    buck2_error::ErrorTag::Input,
+                    "`hydration.suspend` needs `hydration.enable_paging = true`"
+                ));
+            }
+            if page_out_policy == PageOutPolicy::OncePerKey {
+                return Err(buck2_error::buck2_error!(
+                    buck2_error::ErrorTag::Input,
+                    "`hydration.suspend` needs `hydration.page_out_policy = once_per_value`: \
+                     under `once_per_key` a value recomputed after a page-out never gets a row"
+                ));
+            }
         }
-        Some(Self {
+        if !enabled {
+            return Ok(None);
+        }
+        let suspend = hydration.suspend().then(|| SuspendConfig {
+            max_db_gb: hydration.suspend_max_db_gb(),
+            env_ignore: hydration.suspend_env_ignore(),
+        });
+        Ok(Some(Self {
             page_on_remote_volume: hydration.page_on_remote_volume(),
             pagable_storage_backend: hydration.pagable_storage_backend(),
             page_out_on_idle,
             page_out_min_free_disk_gb: hydration.page_out_min_free_disk_gb(),
-            page_out_policy: hydration.page_out_policy(),
+            page_out_policy,
             eviction_policy: hydration.eviction_policy(),
-        })
+            suspend,
+        }))
     }
 }
 
@@ -641,7 +680,7 @@ impl DaemonStartupConfig {
                 settings.daemon.macos_qos_class(&mut buckconfig)?
             },
             daemon_idle_timeout_s: settings.daemon.idle_timeout_s(&mut buckconfig)?,
-            hydration: HydrationConfig::from_settings(settings),
+            hydration: HydrationConfig::from_settings(settings)?,
         };
         Ok(Self {
             buck_settings: settings.dupe(),
@@ -919,6 +958,83 @@ mod tests {
         assert_eq!(
             hydration.eviction_policy,
             EvictionPolicy::OnIdle(EvictionStrategy::Default)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_suspend_is_off_by_default() -> buck2_error::Result<()> {
+        let config = parse(&[("config", "")], "config")?;
+        let settings = resolve_setting_flags(vec![table("[hydration]\nenable_paging = true")])?;
+        let startup_config = DaemonStartupConfig::new(&config, &settings.daemon, false)?;
+        let hydration = startup_config
+            .startup_options
+            .hydration
+            .expect("paging is on");
+        assert_eq!(hydration.suspend, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_suspend_with_its_options() -> buck2_error::Result<()> {
+        let config = parse(&[("config", "")], "config")?;
+        let settings = resolve_setting_flags(vec![table(
+            "[hydration]\nenable_paging = true\nsuspend = true\nsuspend_max_db_gb = 7\nsuspend_env_ignore = [\"CI_JOB_ID\", \"BUILD_NUMBER\"]",
+        )])?;
+        let startup_config = DaemonStartupConfig::new(&config, &settings.daemon, false)?;
+        let suspend = startup_config
+            .startup_options
+            .hydration
+            .expect("paging is on")
+            .suspend
+            .expect("suspend is on");
+        assert_eq!(suspend.max_db_gb, 7);
+        assert_eq!(suspend.env_ignore, vec!["CI_JOB_ID", "BUILD_NUMBER"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_suspend_setting_defaults() -> buck2_error::Result<()> {
+        let config = parse(&[("config", "")], "config")?;
+        let settings = resolve_setting_flags(vec![table(
+            "[hydration]\nenable_paging = true\nsuspend = true",
+        )])?;
+        let startup_config = DaemonStartupConfig::new(&config, &settings.daemon, false)?;
+        let suspend = startup_config
+            .startup_options
+            .hydration
+            .expect("paging is on")
+            .suspend
+            .expect("suspend is on");
+        assert_eq!(suspend.max_db_gb, 50);
+        assert!(suspend.env_ignore.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_suspend_refuses_without_paging() -> buck2_error::Result<()> {
+        let config = parse(&[("config", "")], "config")?;
+        let settings = resolve_setting_flags(vec![table("[hydration]\nsuspend = true")])?;
+        let error = DaemonStartupConfig::new(&config, &settings.daemon, false)
+            .expect_err("suspend without paging is refused");
+        assert!(
+            error.to_string().contains("hydration.enable_paging"),
+            "the refusal names the key: {error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_suspend_refuses_once_per_key() -> buck2_error::Result<()> {
+        let config = parse(&[("config", "")], "config")?;
+        let settings = resolve_setting_flags(vec![table(
+            "[hydration]\nenable_paging = true\nsuspend = true\npage_out_policy = \"once_per_key\"",
+        )])?;
+        let error = DaemonStartupConfig::new(&config, &settings.daemon, false)
+            .expect_err("suspend under once_per_key is refused");
+        assert!(
+            error.to_string().contains("hydration.page_out_policy"),
+            "the refusal names the key: {error}"
         );
         Ok(())
     }
