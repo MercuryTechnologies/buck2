@@ -626,7 +626,8 @@ impl TenantState {
         let ignore_set = Arc::new(compute_ignore_set(cells.dupe(), &cell_configs)?);
         let file_watcher_ignores = FileWatcherIgnores::new(ignore_set.dupe());
 
-        let disk_state_options = DiskStateOptions::new(root_config)?;
+        let disk_state_options =
+            DiskStateOptions::new(root_config, &init_ctx.daemon_startup_config)?;
         let blocking_executor = with_lifetime_guard(
             shared.blocking_executor_factory.for_project(fs.dupe()),
             paths.lease(),
@@ -827,6 +828,7 @@ impl TenantState {
                     shared.daemon_id,
                 ),
                 maybe_initialize_incremental_sqlite_db(
+                    &disk_state_options,
                     &paths,
                     blocking_executor.dupe() as Arc<dyn BlockingExecutor>,
                     root_config,
