@@ -781,14 +781,26 @@ pub(crate) enum RestoreError {
     Fatal(String),
 }
 
-/// Dirties the suspended daemon's local actions on `root` when `dirty`. Returns how many were
-/// dirtied.
+/// Puts the suspended daemon's local actions into this daemon's record of them, and dirties them
+/// on `root` when `dirty`. Returns how many were dirtied.
+///
+/// The record is carried even when nothing is dirtied: an action that stays valid here does not
+/// run again here, so without the carried entry a later `buck2 suspend --portable` from this
+/// daemon would leave it out, and the daemon that resumes that image would keep an output made
+/// with another machine's environment.
 async fn carry_local_actions(
     dice: &Arc<Dice>,
     root: dice::BranchId,
     actions: LocalActionList,
     dirty: bool,
 ) -> Result<usize, String> {
+    let updater = dice.updater(root);
+    if let Some(local) = LocalActions::of(updater.existing_state().await.global_data()) {
+        for key in &actions {
+            local.record(key);
+        }
+    }
+    drop(updater);
     if !dirty {
         return Ok(0);
     }
