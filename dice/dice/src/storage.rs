@@ -874,6 +874,11 @@ impl DiceStorage {
                     continue;
                 }
             };
+            // A value that must stay resident is written only by `buck2 suspend`.
+            if !key_dyn.value_pages_out() {
+                non_pageable.push((dice_key, value));
+                continue;
+            }
             match self.page_out_value(&key_dyn, &value, finished, cancelled) {
                 Ok(Some((data_key, serialized_bytes, ticket, rows))) => pending.push(
                     (
