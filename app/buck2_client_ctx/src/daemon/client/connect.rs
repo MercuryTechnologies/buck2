@@ -348,6 +348,10 @@ pub struct BuckdConnectDaemonOptions {
     /// unsandboxing arbitrary Buck commands or user-provided executables.
     #[cfg(all(fbcode_build, target_os = "linux"))]
     pub(crate) allow_daemon_start_unsandboxed_via_wrapper: bool,
+    /// The least time to give a daemon to start, over `BUCKD_STARTUP_TIMEOUT` and
+    /// `BUCKD_STARTUP_INIT_TIMEOUT`: a daemon that resumes a suspended state restores it before
+    /// it answers, which takes minutes for a large graph.
+    pub(crate) startup_timeout_floor: Option<Duration>,
 }
 
 async fn get_channel(
@@ -588,6 +592,7 @@ impl<'a> BuckdLifecycle<'a> {
                 &constraints.daemon_startup_config,
                 &daemon_id,
                 deadline,
+                options.startup_timeout_floor,
             )
             .await
         } else {
@@ -631,11 +636,13 @@ impl<'a> BuckdLifecycle<'a> {
         daemon_startup_config: &DaemonStartupConfig,
         daemon_id: &DaemonId,
         deadline: &StartupDeadline,
+        startup_timeout_floor: Option<Duration>,
     ) -> buck2_error::Result<()> {
         let project_dir = self.paths.project_root();
         // The launcher gets its own budget, but never more than the overall startup deadline has
         // left; when the deadline is the smaller of the two it is the effective wait.
-        let configured_timeout = buckd_launch_timeout()?;
+        let configured_timeout =
+            buckd_launch_timeout()?.max(startup_timeout_floor.unwrap_or_default());
         let timeout_secs = launcher_wait(
             configured_timeout,
             deadline.rem_duration("launching buck2 daemon")?,
@@ -1297,7 +1304,8 @@ async fn establish_connection(
 ) -> buck2_error::Result<BootstrapBuckdClient> {
     // There are many places where `establish_connection_inner` may hang.
     // If it does, better print something to the user instead of hanging quietly forever.
-    let timeout = buckd_startup_init_timeout()?;
+    let timeout =
+        buckd_startup_init_timeout()?.max(options.startup_timeout_floor.unwrap_or_default());
     let deadline = StartupDeadline::duration_from_now(timeout)?;
     deadline
         .down(
