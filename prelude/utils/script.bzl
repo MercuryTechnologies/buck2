@@ -6,6 +6,12 @@
 # of this source tree. You may select, at your option, one of the
 # above-listed licenses.
 
+# The bash that runs a genrule's or other script, as an argv. The default
+# finds bash on PATH through /usr/bin/env, as upstream does; an execution
+# platform that should take nothing from /usr sets `[prelude] bash`, such as
+# `/bin/bash`. Read here, so no caller gains a load.
+_BASH = read_root_config("prelude", "bash", "/usr/bin/env bash").split(" ")
+
 def write_script(
     actions: AnalysisActions,
     name: str,
@@ -14,7 +20,7 @@ def write_script(
     has_content_based_path: bool = False,
 ) -> cmd_args:
     if language == "sh":
-        runner = ["/usr/bin/env", "bash", "-e"]
+        runner = _BASH + ["-e"]
     elif language == "bat":
         runner = ["cmd.exe", "/v:off", "/c"]
     else:
