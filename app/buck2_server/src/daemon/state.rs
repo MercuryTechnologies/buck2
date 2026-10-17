@@ -975,6 +975,7 @@ impl TenantState {
             None
         } else {
             tracing::info!("Creating file watcher...");
+            let watcher_start = std::time::Instant::now();
             let resumed_watcher = match &resumed_image {
                 Some(image) => <dyn FileWatcher>::new(
                     fb,
@@ -985,6 +986,12 @@ impl TenantState {
                     Some(image.watcher()),
                 )
                 .inspect_err(|e| tracing::warn!("Resuming the file watcher failed: {e:#}"))
+                .inspect(|_| {
+                    tracing::info!(
+                        "Resumed the file watcher in {:.3}s",
+                        watcher_start.elapsed().as_secs_f64()
+                    )
+                })
                 .ok(),
                 None => None,
             };
