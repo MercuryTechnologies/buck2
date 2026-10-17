@@ -471,10 +471,28 @@ pub struct SuspendConfig {
     /// (`hydration.suspend_max_db_gb`): the store only grows, and a cold start is how it
     /// is reclaimed.
     pub max_db_gb: u64,
-    /// Environment variables, beyond the built-in per-run ones, whose values may differ
-    /// between the suspended daemon and the resumed one (`hydration.suspend_env_ignore`).
+    /// Environment variables, beyond the built-in per-run ones and credentials, whose values may
+    /// differ between the suspended daemon and the resumed one (`hydration.suspend_env_ignore`;
+    /// a name ending in `*` is a prefix and one starting with `*` a suffix). Unset, it is
+    /// [`DEFAULT_SUSPEND_ENV_IGNORE`]; set, it replaces that list, and set empty it ignores
+    /// nothing more.
     pub env_ignore: Vec<String>,
 }
+
+/// The variables a CI runner sets differently on every run of one job, beyond those the daemon
+/// always ignores (`GITHUB_*`, `RUNNER_*` and the like): the default of
+/// `hydration.suspend_env_ignore`. Leaving them out is sound only because the actions that
+/// inherit the daemon's environment, the local ones, are not trusted across a move between
+/// machines.
+pub const DEFAULT_SUSPEND_ENV_IGNORE: &[&str] = &[
+    "ACTIONS_*",
+    "GIT_BASE_BRANCH",
+    "GIT_BRANCH",
+    "GIT_COMMIT",
+    "GIT_PR_NUMBER",
+    "ImageOS",
+    "ImageVersion",
+];
 
 impl HydrationConfig {
     /// Returns `None` when the Buck settings do not enable paging.
@@ -505,7 +523,12 @@ impl HydrationConfig {
         }
         let suspend = hydration.suspend().then(|| SuspendConfig {
             max_db_gb: hydration.suspend_max_db_gb(),
-            env_ignore: hydration.suspend_env_ignore(),
+            env_ignore: hydration.suspend_env_ignore().unwrap_or_else(|| {
+                DEFAULT_SUSPEND_ENV_IGNORE
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect()
+            }),
         });
         Ok(Some(Self {
             page_on_remote_volume: hydration.page_on_remote_volume(),
@@ -1088,7 +1111,7 @@ mod tests {
             .suspend
             .expect("suspend is on");
         assert_eq!(suspend.max_db_gb, 50);
-        assert!(suspend.env_ignore.is_empty());
+        assert_eq!(suspend.env_ignore, DEFAULT_SUSPEND_ENV_IGNORE);
         Ok(())
     }
 

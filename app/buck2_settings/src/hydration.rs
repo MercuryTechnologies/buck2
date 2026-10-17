@@ -156,13 +156,11 @@ pub struct Hydration {
         overridable_in(CommandLine, LocalSettings)
     )]
     suspend_max_db_gb: Option<u64>,
-    /// Environment variables, beyond the built-in per-run ones, whose values may differ
-    /// between the suspended daemon and the resumed one.
-    #[setting(
-        internal_default = Vec::new(),
-        oss_default = Vec::new(),
-        overridable_in(CommandLine, LocalSettings)
-    )]
+    /// Environment variables, beyond the built-in per-run ones and credentials, whose values
+    /// may differ between the suspended daemon and the resumed one. A name ending in `*` is a
+    /// prefix and one starting with `*` a suffix. Unset, a built-in list of CI variables; set,
+    /// it replaces that list.
+    #[setting(overridable_in(CommandLine, LocalSettings))]
     suspend_env_ignore: Option<Vec<String>>,
     /// What stands for this machine where buck2 records which machine wrote its on-disk state
     /// (the suspend MANIFEST and the materializer, dep-file and incremental databases). Unset
@@ -221,7 +219,7 @@ mod tests {
         assert!(hydration.projection_fingerprints());
         assert!(!hydration.suspend());
         assert_eq!(hydration.suspend_max_db_gb(), 50);
-        assert!(hydration.suspend_env_ignore().is_empty());
+        assert_eq!(hydration.suspend_env_ignore(), None);
         assert!(
             hydration.page_out_on_idle_applies_to_isolation_dir(
                 FileName::new(DEFAULT_ISOLATION_DIR)
