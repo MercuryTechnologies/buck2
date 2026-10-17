@@ -164,9 +164,25 @@ pub struct Hydration {
         overridable_in(CommandLine, LocalSettings)
     )]
     suspend_env_ignore: Option<Vec<String>>,
+    /// What stands for this machine where buck2 records which machine wrote its on-disk state
+    /// (the suspend MANIFEST and the materializer, dep-file and incremental databases). Unset
+    /// or empty, it is the hostname.
+    #[setting(
+        buckconfig_fallback = "buck2_hydration.host_identity",
+        overridable_in(CommandLine, LocalSettings)
+    )]
+    host_identity: Option<String>,
 }
 
 impl Hydration {
+    /// The same settings without `host_identity`, so that a digest of the rest can tell a
+    /// change of identity from any other change.
+    pub fn without_host_identity(&self) -> Self {
+        let mut settings = self.clone();
+        settings.host_identity = None;
+        settings
+    }
+
     pub fn page_out_on_idle_applies_to_isolation_dir(&self, isolation_dir: &FileName) -> bool {
         match self.page_out_on_idle_isolation_dir_scope() {
             PageOutOnIdleIsolationDirScope::NonDefault => {
