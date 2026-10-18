@@ -938,12 +938,75 @@ impl TenantState {
             })
             .await?;
 
-        let (resume_outcome, resumed_image) = match resume_prep {
+        let dep_file_cache = create_dep_file_cache();
+        eviction_gate.add_dep_files(&dep_file_cache);
+
+        // An in-process daemon runs without a file watcher unless one is configured.
+        let wants_file_watcher = !(init_ctx.in_process
+            && root_config
+                .get(BuckconfigKeyRef {
+                    section: "buck2",
+                    property: "file_watcher",
+                })
+                .is_none());
+
+        // A resumed graph's file reads are relative to the suspended watcher's baseline and
+        // snapshot. The resumed watcher compares the files with the image's snapshot while the
+        // graph is restored, since neither reads what the other writes; it is used only if the
+        // graph resumes too. Should the watcher fail to resume, a fresh one has a new baseline,
+        // which invalidates every file read the image carried: correct, if no faster than cold.
+        let (resume_outcome, resumed_watcher) = match resume_prep {
             ResumePrep::None => (ResumeOutcome::NoImage, None),
             ResumePrep::Refused(reason) => (ResumeOutcome::Cold { reason }, None),
             ResumePrep::Ready(image) => {
+                let image = Arc::new(image);
                 let dice = dice_manager.unsafe_dice();
-                let outcome = match image.restore(dice, root, &*materializer).await {
+                let watcher_scan = wants_file_watcher.then(|| {
+                    tracing::info!("Resuming the file watcher...");
+                    tokio::task::spawn_blocking({
+                        let image = image.dupe();
+                        let project_root = paths.project_root().dupe();
+                        let root_config = root_config.dupe();
+                        let file_watcher_ignores = file_watcher_ignores.clone();
+                        let dep_file_cache = dep_file_cache.dupe();
+                        move || {
+                            let start = std::time::Instant::now();
+                            let watcher = <dyn FileWatcher>::new(
+                                fb,
+                                &project_root,
+                                &root_config,
+                                file_watcher_ignores,
+                                dep_file_cache,
+                                Some(image.resume_input(&project_root)),
+                            );
+                            (watcher, start.elapsed())
+                        }
+                    })
+                });
+                let restored = image.restore(dice, root, &*materializer).await;
+                // Joined before anything is decided, so that a refused resume leaves no scan
+                // running beside the cold daemon.
+                let watcher = match watcher_scan {
+                    None => None,
+                    Some(scan) => match scan.await {
+                        Ok((Ok(watcher), took)) => {
+                            tracing::info!(
+                                "Resumed the file watcher in {:.3}s",
+                                took.as_secs_f64()
+                            );
+                            Some(watcher)
+                        }
+                        Ok((Err(e), _)) => {
+                            tracing::warn!("Resuming the file watcher failed: {e:#}");
+                            None
+                        }
+                        Err(e) => {
+                            tracing::warn!("Resuming the file watcher failed: {e}");
+                            None
+                        }
+                    },
+                };
+                let outcome = match restored {
                     Ok(restored) => ResumeOutcome::Resumed {
                         stats: restored.stats,
                         artifacts: restored.artifacts,
@@ -968,48 +1031,15 @@ impl TenantState {
                 };
                 image.discard();
                 let resumed = outcome.is_resumed();
-                (outcome, resumed.then_some(image))
+                (outcome, watcher.filter(|_| resumed))
             }
         };
         tracing::info!("Suspended state: {}", resume_outcome.describe());
 
-        let dep_file_cache = create_dep_file_cache();
-        eviction_gate.add_dep_files(&dep_file_cache);
-
-        // A resumed graph's file reads are relative to the suspended watcher's baseline and
-        // snapshot. Should the watcher fail to resume, a fresh one has a new baseline, which
-        // invalidates every file read the image carried: correct, if no faster than cold.
-        let file_watcher = if init_ctx.in_process
-            && root_config
-                .get(BuckconfigKeyRef {
-                    section: "buck2",
-                    property: "file_watcher",
-                })
-                .is_none()
-        {
+        let file_watcher = if !wants_file_watcher {
             None
         } else {
             tracing::info!("Creating file watcher...");
-            let watcher_start = std::time::Instant::now();
-            let resumed_watcher = match &resumed_image {
-                Some(image) => <dyn FileWatcher>::new(
-                    fb,
-                    paths.project_root(),
-                    root_config,
-                    file_watcher_ignores.clone(),
-                    dep_file_cache.dupe(),
-                    Some(image.resume_input(paths.project_root())),
-                )
-                .inspect_err(|e| tracing::warn!("Resuming the file watcher failed: {e:#}"))
-                .inspect(|_| {
-                    tracing::info!(
-                        "Resumed the file watcher in {:.3}s",
-                        watcher_start.elapsed().as_secs_f64()
-                    )
-                })
-                .ok(),
-                None => None,
-            };
             Some(match resumed_watcher {
                 Some(watcher) => watcher,
                 None => <dyn FileWatcher>::new(
