@@ -477,6 +477,13 @@ pub struct SuspendConfig {
     /// [`DEFAULT_SUSPEND_ENV_IGNORE`]; set, it replaces that list, and set empty it ignores
     /// nothing more.
     pub env_ignore: Vec<String>,
+    /// The command a resume runs, with one store path appended, to ask whether that path is
+    /// valid on this machine (`hydration.suspend_store_check`, a list such as
+    /// `["nix-store", "--check-validity"]`); exit status 0 means valid. A locally executed
+    /// action that declared `store_path_outputs` keeps its value across a resume on another
+    /// machine only when each of its paths exists and, if this is set, passes it. Unset,
+    /// existence is enough.
+    pub store_check: Vec<String>,
 }
 
 /// The variables a CI runner sets differently on every run of one job, beyond those the daemon
@@ -529,6 +536,7 @@ impl HydrationConfig {
                     .map(|s| (*s).to_owned())
                     .collect()
             }),
+            store_check: hydration.suspend_store_check().unwrap_or_default(),
         });
         Ok(Some(Self {
             page_on_remote_volume: hydration.page_on_remote_volume(),
@@ -1083,7 +1091,7 @@ mod tests {
     fn test_suspend_with_its_options() -> buck2_error::Result<()> {
         let config = parse(&[("config", "")], "config")?;
         let settings = resolve_setting_flags(vec![table(
-            "[hydration]\nenable_paging = true\nsuspend = true\nsuspend_max_db_gb = 7\nsuspend_env_ignore = [\"CI_JOB_ID\", \"BUILD_NUMBER\"]",
+            "[hydration]\nenable_paging = true\nsuspend = true\nsuspend_max_db_gb = 7\nsuspend_env_ignore = [\"CI_JOB_ID\", \"BUILD_NUMBER\"]\nsuspend_store_check = [\"nix-store\", \"--check-validity\"]",
         )])?;
         let startup_config = DaemonStartupConfig::new(&config, &settings.daemon, false)?;
         let suspend = startup_config
@@ -1094,6 +1102,7 @@ mod tests {
             .expect("suspend is on");
         assert_eq!(suspend.max_db_gb, 7);
         assert_eq!(suspend.env_ignore, vec!["CI_JOB_ID", "BUILD_NUMBER"]);
+        assert_eq!(suspend.store_check, vec!["nix-store", "--check-validity"]);
         Ok(())
     }
 
@@ -1112,6 +1121,7 @@ mod tests {
             .expect("suspend is on");
         assert_eq!(suspend.max_db_gb, 50);
         assert_eq!(suspend.env_ignore, DEFAULT_SUSPEND_ENV_IGNORE);
+        assert!(suspend.store_check.is_empty());
         Ok(())
     }
 

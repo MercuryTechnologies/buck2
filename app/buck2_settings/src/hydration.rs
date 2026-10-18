@@ -162,6 +162,11 @@ pub struct Hydration {
     /// it replaces that list.
     #[setting(overridable_in(CommandLine, LocalSettings))]
     suspend_env_ignore: Option<Vec<String>>,
+    /// The command a resume runs, with one store path appended, to ask whether that path is
+    /// valid on this machine, such as `["nix-store", "--check-validity"]`; exit status 0
+    /// means valid. Unset, a store path that exists is taken as valid.
+    #[setting(overridable_in(CommandLine, LocalSettings))]
+    suspend_store_check: Option<Vec<String>>,
     /// What stands for this machine where buck2 records which machine wrote its on-disk state
     /// (the suspend MANIFEST and the materializer, dep-file and incremental databases). Unset
     /// or empty, it is the hostname.
@@ -220,6 +225,7 @@ mod tests {
         assert!(!hydration.suspend());
         assert_eq!(hydration.suspend_max_db_gb(), 50);
         assert_eq!(hydration.suspend_env_ignore(), None);
+        assert_eq!(hydration.suspend_store_check(), None);
         assert!(
             hydration.page_out_on_idle_applies_to_isolation_dir(
                 FileName::new(DEFAULT_ISOLATION_DIR)
