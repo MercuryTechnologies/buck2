@@ -273,6 +273,7 @@ pub use crate::storage::EvictionStrategy;
 pub use crate::storage::PagableStorageBackend;
 pub use crate::storage::PageOutPolicy;
 pub use crate::storage::ReclaimOptions;
+pub use crate::suspend::PreparedRestore;
 pub use crate::suspend::ResumeStats;
 pub use crate::suspend::Row as SuspendRow;
 pub use crate::suspend::SuspendDrop;
