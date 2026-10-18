@@ -167,6 +167,10 @@ pub struct Hydration {
     /// means valid. Unset, a store path that exists is taken as valid.
     #[setting(overridable_in(CommandLine, LocalSettings))]
     suspend_store_check: Option<Vec<String>>,
+    /// The directories a path that a `store_path_outputs` action names must lie under for a
+    /// resume to keep the action's value. Unset, `["/nix/store/"]`.
+    #[setting(overridable_in(CommandLine, LocalSettings))]
+    suspend_store_prefixes: Option<Vec<String>>,
     /// What stands for this machine where buck2 records which machine wrote its on-disk state
     /// (the suspend MANIFEST and the materializer, dep-file and incremental databases). Unset
     /// or empty, it is the hostname.
@@ -226,6 +230,7 @@ mod tests {
         assert_eq!(hydration.suspend_max_db_gb(), 50);
         assert_eq!(hydration.suspend_env_ignore(), None);
         assert_eq!(hydration.suspend_store_check(), None);
+        assert_eq!(hydration.suspend_store_prefixes(), None);
         assert!(
             hydration.page_out_on_idle_applies_to_isolation_dir(
                 FileName::new(DEFAULT_ISOLATION_DIR)

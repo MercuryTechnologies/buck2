@@ -481,10 +481,18 @@ pub struct SuspendConfig {
     /// valid on this machine (`hydration.suspend_store_check`, a list such as
     /// `["nix-store", "--check-validity"]`); exit status 0 means valid. A locally executed
     /// action that declared `store_path_outputs` keeps its value across a resume on another
-    /// machine only when each of its paths exists and, if this is set, passes it. Unset,
-    /// existence is enough.
+    /// machine only when each of its paths lies under one of `store_prefixes`, exists, and
+    /// passes it. Unset, no such action keeps its value: the declaration is the rule's promise,
+    /// and only the store itself can say that a path it names is complete here.
     pub store_check: Vec<String>,
+    /// The directories a path a `store_path_outputs` action names must lie under for a resume
+    /// to keep its value (`hydration.suspend_store_prefixes`). Unset, it is
+    /// [`DEFAULT_SUSPEND_STORE_PREFIXES`].
+    pub store_prefixes: Vec<String>,
 }
+
+/// The default of `hydration.suspend_store_prefixes`: nix's store.
+pub const DEFAULT_SUSPEND_STORE_PREFIXES: &[&str] = &["/nix/store/"];
 
 /// The variables a CI runner sets differently on every run of one job, beyond those the daemon
 /// always ignores (`GITHUB_*`, `RUNNER_*` and the like): the default of
@@ -537,6 +545,12 @@ impl HydrationConfig {
                     .collect()
             }),
             store_check: hydration.suspend_store_check().unwrap_or_default(),
+            store_prefixes: hydration.suspend_store_prefixes().unwrap_or_else(|| {
+                DEFAULT_SUSPEND_STORE_PREFIXES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect()
+            }),
         });
         Ok(Some(Self {
             page_on_remote_volume: hydration.page_on_remote_volume(),
@@ -1091,7 +1105,7 @@ mod tests {
     fn test_suspend_with_its_options() -> buck2_error::Result<()> {
         let config = parse(&[("config", "")], "config")?;
         let settings = resolve_setting_flags(vec![table(
-            "[hydration]\nenable_paging = true\nsuspend = true\nsuspend_max_db_gb = 7\nsuspend_env_ignore = [\"CI_JOB_ID\", \"BUILD_NUMBER\"]\nsuspend_store_check = [\"nix-store\", \"--check-validity\"]",
+            "[hydration]\nenable_paging = true\nsuspend = true\nsuspend_max_db_gb = 7\nsuspend_env_ignore = [\"CI_JOB_ID\", \"BUILD_NUMBER\"]\nsuspend_store_check = [\"nix-store\", \"--check-validity\"]\nsuspend_store_prefixes = [\"/nix/store/\", \"/gnu/store/\"]",
         )])?;
         let startup_config = DaemonStartupConfig::new(&config, &settings.daemon, false)?;
         let suspend = startup_config
@@ -1103,6 +1117,7 @@ mod tests {
         assert_eq!(suspend.max_db_gb, 7);
         assert_eq!(suspend.env_ignore, vec!["CI_JOB_ID", "BUILD_NUMBER"]);
         assert_eq!(suspend.store_check, vec!["nix-store", "--check-validity"]);
+        assert_eq!(suspend.store_prefixes, vec!["/nix/store/", "/gnu/store/"]);
         Ok(())
     }
 
@@ -1122,6 +1137,7 @@ mod tests {
         assert_eq!(suspend.max_db_gb, 50);
         assert_eq!(suspend.env_ignore, DEFAULT_SUSPEND_ENV_IGNORE);
         assert!(suspend.store_check.is_empty());
+        assert_eq!(suspend.store_prefixes, DEFAULT_SUSPEND_STORE_PREFIXES);
         Ok(())
     }
 
