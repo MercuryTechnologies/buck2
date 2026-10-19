@@ -50,6 +50,13 @@ pub struct RunActionKnobs {
     /// action cache for later builds, under an executor that publishes local results at all
     /// (`allow_cache_uploads`).
     pub write_action_cache_populate: RolloutFraction,
+    /// Skip the dep-file cache upload, and the action-cache lookup of the dep-file key that
+    /// precedes it, when the action's result came from the action cache. Upstream looks the
+    /// dep-file entry up after every hit, which a backend that bills per request counts as a
+    /// hit every warm build. The cost: an entry no execution ever seeded stays missing until
+    /// the action next executes. Set by `[buck2] dep_file_upload_after_cache_hit = false`.
+    pub skip_dep_file_upload_after_cache_hit: bool,
+
 
     /// `dep_files.cross_config_lookup_on_stale_entry`.
     pub cross_config_lookup_on_stale_entry: bool,

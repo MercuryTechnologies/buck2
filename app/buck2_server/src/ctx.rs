@@ -543,6 +543,7 @@ impl<'a> ServerCommandContext<'a> {
                 .build_options
                 .as_ref()
                 .is_some_and(|options| options.log_action_graph),
+            skip_dep_file_upload_after_cache_hit: false,
         };
 
         let concurrency = self
@@ -1127,6 +1128,15 @@ impl DiceCommandUpdater<'_, '_> {
         run_action_knobs.default_allow_cache_upload |= invocation_settings
             .action_cache
             .default_allow_upload(&mut buckconfig)?;
+
+        // `[buck2] dep_file_upload_after_cache_hit = false` skips the dep-file upload, and the
+        // dep-file key lookup it starts with, after an action-cache hit. Default true: upstream.
+        run_action_knobs.skip_dep_file_upload_after_cache_hit |= !root_config
+            .parse::<bool>(BuckconfigKeyRef {
+                section: "buck2",
+                property: "dep_file_upload_after_cache_hit",
+            })?
+            .unwrap_or(true);
 
         // A write whose content the CAS already has is declared as a CAS download, so its bytes
         // then exist nowhere but the CAS. That pays only when the content would not have gone to
