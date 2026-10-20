@@ -29,6 +29,7 @@ use buck2_execute::execute::manager::CommandExecutionManagerExt;
 use buck2_execute::execute::prepared::PreparedCommand;
 use buck2_execute::execute::prepared::PreparedCommandOptionalExecutor;
 use buck2_execute::execute::result::CommandExecutionResult;
+use buck2_execute::knobs::CacheHitPresenceCheck;
 use buck2_execute::knobs::ExecutorGlobalKnobs;
 use buck2_execute::materialize::materializer::Materializer;
 use buck2_execute::re::action_identity::ReActionIdentity;
@@ -91,6 +92,7 @@ async fn query_action_cache_and_download_result(
     cancellations: &CancellationContext,
     upload_all_actions: bool,
     remote_cache_unavailable_fallback: bool,
+    presence_check: CacheHitPresenceCheck,
     details: RemoteCommandExecutionDetails,
     output_trees_download_config: &OutputTreesDownloadConfig,
 ) -> ControlFlow<CommandExecutionResult, CommandExecutionManager> {
@@ -242,6 +244,7 @@ async fn query_action_cache_and_download_result(
         None,
         output_trees_download_config,
         true,
+        presence_check,
     )
     .await;
 
@@ -317,6 +320,7 @@ impl PreparedCommandOptionalExecutor for ActionCacheChecker {
             cancellations,
             self.upload_all_actions,
             self.remote_cache_unavailable_fallback,
+            self.knobs.cache_hit_presence_check,
             details,
             &self.output_trees_download_config,
         )
@@ -387,6 +391,7 @@ impl PreparedCommandOptionalExecutor for RemoteDepFileCacheChecker {
             cancellations,
             self.upload_all_actions,
             self.remote_cache_unavailable_fallback,
+            self.knobs.cache_hit_presence_check,
             details,
             &self.output_trees_download_config,
         )
