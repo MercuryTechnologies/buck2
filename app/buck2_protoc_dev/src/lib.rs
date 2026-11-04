@@ -119,6 +119,12 @@ impl Builder {
         }
     }
 
+    pub fn btree_map<P: AsRef<str>>(self, path: P) -> Self {
+        Self {
+            tonic: self.tonic.btree_map(path),
+        }
+    }
+
     /// Sets up the PROTOC and PROTOC_INCLUDE environment variables.
     ///
     /// # Safety
