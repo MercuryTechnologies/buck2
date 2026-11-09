@@ -121,13 +121,7 @@ public class AndroidBundleBuilderExecutableMain {
 
     ImmutableList.Builder<Path> modulePaths = ImmutableList.builder();
 
-    String scratchPath = System.getenv("BUCK_SCRATCH_PATH");
-    if (scratchPath == null || scratchPath.isEmpty()) {
-      throw new IllegalStateException(
-          "BUCK_SCRATCH_PATH environment variable must be set and non-empty");
-    }
-    Path scratchDir = Paths.get(scratchPath);
-    Path tempDir = Files.createTempDirectory(scratchDir, "bundleTempDir");
+    Path tempDir = Files.createTempDirectory("bundleTempDir");
     Path rootModuleZip = tempDir.resolve("base.zip");
     modulePaths.add(rootModuleZip);
     Path fakeResourcesApk = Files.createFile(tempDir.resolve("fake.txt"));

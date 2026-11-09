@@ -78,13 +78,10 @@ public class CompilerDaemonRunner implements Closeable {
 
   /** Execute a single build command */
   public StepExecutionResult execute(JvmCDCommand command) throws IOException {
-    Closeable action = command.startAction();
     try (CommandExecutionContext context = new CommandExecutionContext(command)) {
       ImmutableList<IsolatedStep> steps = command.getBuildCommand().getSteps();
       return IsolatedStepsRunner.executeWithDefaultExceptionHandling(
           steps, context.executionContext);
-    } finally {
-      action.close();
     }
   }
 

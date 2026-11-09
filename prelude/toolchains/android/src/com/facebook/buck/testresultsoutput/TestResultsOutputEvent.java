@@ -10,16 +10,11 @@
 
 package com.facebook.buck.testresultsoutput;
 
-import com.facebook.infer.annotation.Nullsafe;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.Collections;
-import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
-import org.jspecify.annotations.Nullable;
 
 /**
  * TestResultsOutputEvent implements the following thrift schema.
@@ -28,14 +23,13 @@ import org.jspecify.annotations.Nullable;
  * <p>It keeps and serializes events pertaining to the execution of test cases and replicates
  * instead of using the thrift structs directly to avoid the need for a dependency on fbcode.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class TestResultsOutputEvent {
   private static final JsonFactory jsonFactory = new JsonFactory();
 
   /** Represents a test event, which can be either a start or finish event. */
   public static class TestEvent {
-    public @Nullable StartEvent start;
-    public @Nullable FinishEvent finish;
+    public StartEvent start;
+    public FinishEvent finish;
   }
 
   /** Represents a start event for a test. */
@@ -98,7 +92,7 @@ public class TestResultsOutputEvent {
     public RunFailureStatus status;
     public long time;
     public String details;
-    public @Nullable String stacktrace;
+    public String stacktrace;
 
     /**
      * Creates a new run failure event with the given parameters.
@@ -108,8 +102,7 @@ public class TestResultsOutputEvent {
      * @param details human-readable description of the failure
      * @param stacktrace optional stack trace (can be null)
      */
-    public RunFailureEvent(
-        RunFailureStatus status, long time, String details, @Nullable String stacktrace) {
+    public RunFailureEvent(RunFailureStatus status, long time, String details, String stacktrace) {
       this.status = status;
       this.time = time;
       this.details = details;
@@ -182,9 +175,6 @@ public class TestResultsOutputEvent {
     /** A message associated with the test result, or null if there is no message. */
     public String message;
 
-    /** Framework-supplied TestInfra result metadata. */
-    public Map<String, String> metadata;
-
     /**
      * Creates a new finish event with the given parameters.
      *
@@ -196,22 +186,11 @@ public class TestResultsOutputEvent {
      */
     public FinishEvent(
         String name, TestStatus status, long endedTime, long duration, Optional<String> message) {
-      this(name, status, endedTime, duration, message, Collections.emptyMap());
-    }
-
-    public FinishEvent(
-        String name,
-        TestStatus status,
-        long endedTime,
-        long duration,
-        Optional<String> message,
-        Map<String, String> metadata) {
       this.name = name;
       this.status = status;
       this.endedTime = endedTime;
       this.duration = duration;
       this.message = message.orElse(null);
-      this.metadata = metadata;
     }
 
     /**
@@ -232,13 +211,6 @@ public class TestResultsOutputEvent {
           generator.writeStringField("message", message);
         }
         generator.writeNumberField("ended_time", endedTime);
-        if (metadata != null && !metadata.isEmpty()) {
-          generator.writeObjectFieldStart("metadata");
-          for (Map.Entry<String, String> entry : new TreeMap<>(metadata).entrySet()) {
-            generator.writeStringField(entry.getKey(), entry.getValue());
-          }
-          generator.writeEndObject();
-        }
         generator.writeEndObject();
         generator.writeEndObject();
       }

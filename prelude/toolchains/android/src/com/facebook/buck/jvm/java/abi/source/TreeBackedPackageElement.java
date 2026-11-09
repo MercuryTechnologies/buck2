@@ -10,7 +10,7 @@
 
 package com.facebook.buck.jvm.java.abi.source;
 
-import com.facebook.infer.annotation.Nullsafe;
+import com.facebook.buck.util.liteinfersupport.Nullable;
 import com.sun.source.util.TreePath;
 import java.util.List;
 import java.util.Set;
@@ -20,7 +20,6 @@ import javax.lang.model.element.ElementVisitor;
 import javax.lang.model.element.Name;
 import javax.lang.model.element.PackageElement;
 import javax.lang.model.element.TypeElement;
-import org.jspecify.annotations.Nullable;
 
 /**
  * An implementation of {@link TypeElement} that uses only the information available from one or
@@ -28,7 +27,6 @@ import org.jspecify.annotations.Nullable;
  * implementation; see documentation for individual methods and {@link
  * com.facebook.buck.jvm.java.abi.source} for more information.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 class TreeBackedPackageElement extends TreeBackedElement implements ArtificialPackageElement {
   private final PackageElement javacPackage;
   private final StandalonePackageType typeMirror;
@@ -101,7 +99,7 @@ class TreeBackedPackageElement extends TreeBackedElement implements ArtificialPa
   }
 
   @Override
-  public <R, P> R accept(ElementVisitor<R, P> v, @Nullable P p) {
+  public <R, P> R accept(ElementVisitor<R, P> v, P p) {
     return v.visitPackage(this, p);
   }
 }

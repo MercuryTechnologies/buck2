@@ -10,20 +10,18 @@
 
 package com.facebook.buck.util.zip;
 
-import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.jar.Manifest;
 import java.util.stream.Stream;
-import org.jspecify.annotations.Nullable;
+import javax.annotation.Nullable;
 
 /**
  * Represents a container for entries to be added to a jar file by @{link JarBuilder}. Examples
  * include a directory tree or another jar file.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public interface JarEntryContainer extends AutoCloseable {
 
   /**
@@ -52,7 +50,8 @@ public interface JarEntryContainer extends AutoCloseable {
     }
   }
 
-  @Nullable Manifest getManifest() throws IOException;
+  @Nullable
+  Manifest getManifest() throws IOException;
 
   Stream<JarEntrySupplier> stream() throws IOException;
 

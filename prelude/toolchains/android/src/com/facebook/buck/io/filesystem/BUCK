@@ -11,7 +11,6 @@ buck_java_library(
     visibility = ["PUBLIC"],
     deps = [
         "prelude//toolchains/android/third-party:guava",
-        "prelude//toolchains/android/third-party:infer-annotations",
     ],
     exported_deps = [
         "prelude//toolchains/android/src/com/facebook/buck/core/filesystems:filesystems",

@@ -10,14 +10,13 @@
 
 package com.facebook.buck.jvm.java.lang.extra;
 
-import com.facebook.infer.annotation.Nullsafe;
 import com.sun.tools.javac.code.Attribute;
 import com.sun.tools.javac.code.TypeAnnotationPosition;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.List;
+import javax.annotation.Nullable;
 import javax.lang.model.element.AnnotationMirror;
-import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.TypePath;
 import org.objectweb.asm.TypeReference;
 
@@ -31,7 +30,6 @@ import org.objectweb.asm.TypeReference;
  * annotation. It should be compatible with up to JDK 19 but further updates may require revising
  * this code.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class MoreTypeAnnotations {
 
   /** Extract and re-encode annotation's position type as ASM's {@link TypeReference}. */
@@ -116,7 +114,6 @@ public class MoreTypeAnnotations {
    * @param encoded binary encoded representation of a type path
    * @return a type path
    */
-  @Nullable
   private static TypePath createTypePath(byte[] encoded) {
     try {
       Constructor<TypePath> ctor = TypePath.class.getDeclaredConstructor(byte[].class, int.class);

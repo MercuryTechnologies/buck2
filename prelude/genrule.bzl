@@ -9,18 +9,13 @@
 # Implementation of the `genrule` build rule.
 
 load("@prelude//:cache_mode.bzl", "CacheModeInfo")
-load("@prelude//:genrule_local_labels.bzl", "resolved_genrule_labels_require_local")
-load("@prelude//:genrule_prefer_local_labels.bzl", "resolved_genrule_labels_prefer_local")
+load("@prelude//:genrule_local_labels.bzl", "genrule_labels_require_local")
+load("@prelude//:genrule_prefer_local_labels.bzl", "genrule_labels_prefer_local")
 load("@prelude//:genrule_toolchain.bzl", "GenruleToolchainInfo")
 load("@prelude//:is_full_meta_repo.bzl", "is_full_meta_repo")
-load("@prelude//:prelude_rule.bzl", "prelude_rule")
 load("@prelude//android:build_only_native_code.bzl", "is_build_only_native_code")
-load("@prelude//decls:common.bzl", "buck")
-load("@prelude//decls:genrule_common.bzl", "genrule_common")
 load("@prelude//os_lookup:defs.bzl", "Os", "OsLookup")
-load("@prelude//transitions:constraint_overrides.bzl", "constraint_overrides")
 load("@prelude//utils:expect.bzl", "expect")
-load("@prelude//utils:script.bzl", "write_script")
 load("@prelude//utils:utils.bzl", "flatten", "value_or")
 
 GENRULE_OUT_DIR = "out"
@@ -37,7 +32,11 @@ _BUILD_ROOT_LABELS = set([
     "haskell_hsc",
     "cql_cxx_genrule",
     "clang-module",
+    "cuda_build_root",
     "bundle_pch_genrule",  # Compiles C++, and so need to run from build root
+    "lpm_package",
+    "haskell_dll",
+    "fnlc_build",
     "udf_sql",
     "redex_genrule",  # T148016945
     "pxl",  # T151533831
@@ -72,10 +71,10 @@ def _requires_build_root(ctx: AnalysisContext) -> bool:
     return False
 
 def _requires_local(ctx: AnalysisContext) -> bool:
-    return resolved_genrule_labels_require_local(ctx.attrs.labels)
+    return genrule_labels_require_local(ctx.attrs.labels)
 
 def _prefers_local(ctx: AnalysisContext) -> bool:
-    return resolved_genrule_labels_prefer_local(ctx.attrs.labels)
+    return genrule_labels_prefer_local(ctx.attrs.labels)
 
 def _ignore_artifacts(ctx: AnalysisContext) -> bool:
     return "buck2_ignore_artifacts" in ctx.attrs.labels
@@ -88,7 +87,8 @@ _USE_CACHE_MODE = is_full_meta_repo()
 
 # Extra attributes required by every genrule based on genrule_impl
 def genrule_attributes() -> dict[str, Attr]:
-    attributes = genrule_common.allow_offline_output_cache_arg() | {
+    attributes = {
+        "allow_offline_output_cache": attrs.bool(default = False),
         "always_print_stderr": attrs.bool(default = False),
         "metadata_env_var": attrs.option(attrs.string(), default = None),
         "metadata_path": attrs.option(attrs.string(), default = None),
@@ -166,7 +166,6 @@ _HEADER_EXTENSIONS = [
     ".hxx",
     ".cuh",
     ".inc",
-    ".tcc",
 ]
 
 def _is_header(path: str) -> bool:
@@ -309,17 +308,15 @@ def process_genrule(
         delimiter = " "
 
     # Setup environment variables.
-    no_srcs_environment = _requires_no_srcs_environment(ctx)
+    srcs = cmd_args(delimiter = delimiter)
+    for symlink in symlinks:
+        srcs.add(cmd_args(srcs_artifact, format = path_sep.join([".", "{}", symlink.replace("/", path_sep)])))
     env_vars = {
+        "GEN_DIR": "GEN_DIR_DEPRECATED",
         "OUT": out_env.as_output(),
         "SRCDIR": cmd_args(srcs_artifact, format = path_sep.join([".", "{}"])),
-    }
-    if not no_srcs_environment:
-        srcs = cmd_args(delimiter = delimiter)
-        for symlink in symlinks:
-            srcs.add(cmd_args(srcs_artifact, format = path_sep.join([".", "{}", symlink.replace("/", path_sep)])))
-        env_vars["SRCS"] = srcs
-    env_vars |= {k: cmd_args(v) for k, v in getattr(ctx.attrs, "env", {}).items()}
+        "SRCS": srcs,
+    } | {k: cmd_args(v) for k, v in getattr(ctx.attrs, "env", {}).items()}
 
     # RE will cache successful actions that don't produce the desired outptuts,
     # so if that happens and _then_ we add a local-only label, we'll get a
@@ -339,6 +336,9 @@ def process_genrule(
     if cacheable and cache_bust:
         env_vars["__BUCK2_ALLOW_CACHE_UPLOADS_CACHE_BUSTER"] = ""
 
+    if _requires_no_srcs_environment(ctx):
+        env_vars.pop("SRCS")
+
     for key, value in extra_env_vars.items():
         env_vars[key] = value
 
@@ -351,12 +351,14 @@ def process_genrule(
             ),
             cmd_args('if NOT "%TEMP%" == "" set "TMP=%TEMP%"'),
         ]
+        script_extension = "bat"
     else:
         script = [
             # Use a somewhat unique exit code so this can get retried on RE (T99656531).
             cmd_args(out_prepare, format = "mkdir -p {} || exit 99"),
             cmd_args("export TMP=${TMPDIR:-/tmp}"),
         ]
+        script_extension = "sh"
 
     # Actually define the operation, relative to where we changed to
     script.append(cmd)
@@ -418,13 +420,17 @@ def process_genrule(
         # Odd, why is this a single string. How does it not end up getting quoted and being weird?
         script = [cmd_args("@echo off")] + script
 
-    script_args = write_script(
-        ctx.actions,
-        "sh/genrule" if not identifier else "sh/{}-genrule".format(identifier),
+    sh_script, _ = ctx.actions.write(
+        "sh/genrule.{}".format(script_extension) if not identifier else "sh/{}-genrule.{}".format(identifier, script_extension),
         script,
-        "bat" if is_windows else "sh",
+        is_executable = True,
+        allow_args = True,
         has_content_based_path = content_based,
     )
+    if is_windows:
+        script_args = ["cmd.exe", "/v:off", "/c", sh_script]
+    else:
+        script_args = ["/usr/bin/env", "bash", "-e", sh_script]
 
     # Only set metadata arguments when they are non-null
     metadata_args = {}
@@ -485,190 +491,3 @@ def process_genrule(
     if getattr(ctx.attrs, "executable", False):
         providers.append(RunInfo(args = cmd_args(default_outputs)))
     return providers
-
-genrule = prelude_rule(
-    name = "genrule",
-    impl = genrule_impl,
-    docs = """
-        A `genrule()` is used to generate files from a shell
-         command. It produces one output file or folder, named by `out`,
-         or several named outputs, listed in `outs`.
-    """,
-    examples = """
-        This genrule() uses a Python script to derive a new
-         `AndroidManifest.xml` from an
-         `AndroidManifest.xml` in the source tree.
-        Note you don't need to prepend execution commands with
-         `python`: Buck knows how to execute different
-        kinds of binaries using `$(exe)` command.
-
-        ```
-        genrule(
-          name = 'generate_manifest',
-          srcs = [
-            'AndroidManifest.xml',
-          ],
-          bash = '$(exe //python/android:basic_to_full) ' +
-              '$SRCDIR/AndroidManifest.xml > $OUT',
-          cmd_exe = '$(exe //python/android:basic_to_full) ' +
-              '%SRCDIR%\\AndroidManifest.xml > %OUT%',
-          out = 'AndroidManifest.xml',
-        )
-        ```
-
-        ```
-        genrule(
-          name = 'generate_manifest_with_named_outputs',
-          srcs = [
-            'AndroidManifest.xml',
-          ],
-          bash = '$(exe //python/android:basic_to_full) ' +
-              '$SRCDIR/AndroidManifest.xml > $OUT/AndroidManifest.xml',
-          cmd_exe = '$(exe //python/android:basic_to_full) ' +
-              '%SRCDIR%\\AndroidManifest.xml > %OUT%\\AndroidManifest.xml',
-          outs =  {
-            "manifest": [ "AndroidManifest.xml" ],
-          },
-          default_outs = [ "AndroidManifest.xml" ],
-        )
-        ```
-
-        For named outputs, build with any of the following:
-
-        ```
-          buck2 build //:generate_manifest_with_named_outputs
-        ```
-
-        ```
-          buck2 build '//:generate_manifest_with_named_outputs[manifest]'
-        ```
-
-        Consume in `srcs` with:
-
-        ```
-        export_file(
-            name = "magic1",
-            src = ":generate_manifest_with_named_outputs",
-            out = "some_dir_to_copy_to/AndroidManifest.xml",
-        )
-        ```
-
-        ```
-        export_file(
-            name = "magic2",
-            src = ":generate_manifest_with_named_outputs[manifest]",
-            out = "some_dir_to_copy_to/AndroidManifest.xml",
-        )
-        ```
-
-        Note that `magic1` consumes `generate_manifest_with_named_outputs`'s default
-        output. `magic2` consumes `generate_manifest_with_named_outputs`'s named
-        output "manifest," which happen to be pointing to the same output as the default output in this
-        case, but they do not have to point to the same output.
-    """,
-    further = None,
-    attrs = (
-        # @unsorted-dict-items
-        genrule_common.srcs_arg()
-        | genrule_common.cmd_arg()
-        | genrule_common.bash_arg()
-        | genrule_common.cmd_exe_arg()
-        | genrule_common.type_arg()
-        | genrule_common.weight_arg()
-        | {
-            "default_outs": attrs.option(
-                attrs.set(attrs.string(), sorted = False),
-                default = None,
-                doc = """
-                The default output of a genrule that has `outs`. Otherwise does not apply.
-
-                 If a rule with `outs` is consumed without an output label, the default output is returned. The
-                 default output does not need to be present in any of the named outputs defined in `outs`.
-                 Without `default_outs`, the default output is the directory that holds the named outputs.
-            """,
-            ),
-            "executable_outs": attrs.option(
-                attrs.set(attrs.string(), sorted = False),
-                default = None,
-                doc = """
-                Only valid if the `outs` arg is present. Dictates which of those named outputs are marked as
-                executable.
-            """,
-            ),
-            "out": attrs.option(
-                attrs.string(),
-                default = None,
-                doc = """
-                The name of the output file or directory. The complete path to this
-                 argument is provided to the shell command through
-                 the `OUT` environment variable. Only one of `out`
-                 or `outs` may be present.
-            """,
-            ),
-            "outs": attrs.option(
-                attrs.dict(key = attrs.string(), value = attrs.set(attrs.string(), sorted = False), sorted = False),
-                default = None,
-                doc = """
-                Mapping defining `named outputs`
-                  to output paths relative to the rule's output directory. Only one of
-                  `out` or `outs` may be present.
-
-                 Example:
-
-                ```
-                genrule(
-                  name = "named_outputs",
-                  outs = {
-                    "output1": [
-                      "out1.txt",
-                    ],
-                    "output2": [
-                      "out2.txt",
-                    ],
-                  },
-                  default_outs = [ "out1.txt" ],
-                  cmd = "echo something> $OUT/out1.txt && echo another> $OUT/out2.txt",
-                )
-                ```
-            """,
-            ),
-        }
-        | buck.optional_has_content_based_path_attr()
-        | genrule_common.env_arg()
-        | genrule_common.environment_expansion_separator()
-        | {
-            "cacheable": attrs.option(attrs.bool(), default = None),
-            "enable_sandbox": attrs.option(
-                attrs.bool(),
-                default = None,
-                doc = """
-                Not read by the rule: it has no effect on how the command runs.
-            """,
-            ),
-            "executable": attrs.option(
-                attrs.bool(),
-                default = None,
-                doc = """
-                Whether the output of the genrule is itself executable. Marking an output as
-                 executable makes `buck run` and `$(exe ...)` macro
-                 expansion work with this target.
-            """,
-            ),
-            "remote": attrs.option(
-                attrs.bool(),
-                default = None,
-                doc = """
-                Not read by the rule: it has no effect on how the command runs.
-            """,
-            ),
-            "_exec_os_type": buck.exec_os_type_arg(),
-        }
-        | genrule_common.error_handler_arg()
-        | buck.licenses_arg()
-        | buck.labels_arg()
-        | buck.contacts_arg()
-        | genrule_attributes()
-        | constraint_overrides.attributes
-    ),
-    cfg = constraint_overrides.transition,
-)

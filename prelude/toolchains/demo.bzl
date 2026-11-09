@@ -7,9 +7,8 @@
 # above-listed licenses.
 
 load("@prelude//android/tools:jdk_system_image.bzl", "jdk_system_image")
-load("@prelude//nodejs:nodejs_toolchain.bzl", "system_nodejs_toolchain")
 load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
-load("@prelude//toolchains:android.bzl", "android_ndk_cxx_toolchain_attrs", "android_sdk_tools", "system_android_aidl_toolchain", "system_android_toolchain")
+load("@prelude//toolchains:android.bzl", "android_sdk_tools", "system_android_toolchain")
 load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
 load("@prelude//toolchains:dex.bzl", "system_dex_toolchain", "system_noop_dex_toolchain")
 load("@prelude//toolchains:erlang.bzl", "system_erlang_toolchain")
@@ -23,20 +22,13 @@ load(
     "system_java_lib",
     "system_java_tool",
     "system_prebuilt_jar_bootstrap_toolchain",
-    "system_prebuilt_jar_toolchain",
 )
 load("@prelude//toolchains:kotlin.bzl", "kotlincd_toolchain", "system_kotlin_bootstrap_toolchain")
 load("@prelude//toolchains:ocaml.bzl", "system_ocaml_toolchain")
-load(
-    "@prelude//toolchains:python.bzl",
-    "remote_python_toolchain",
-    "system_python_bootstrap_toolchain",
-    "system_python_wheel_toolchain",
-)
+load("@prelude//toolchains:python.bzl", "remote_python_toolchain", "system_python_wheel_toolchain")
 load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
 load("@prelude//toolchains:rust.bzl", "system_rust_toolchain")
 load("@prelude//toolchains:zip_file.bzl", "zip_file_toolchain")
-load("@prelude//toolchains/go:remote_go_proto_toolchain.bzl", "remote_go_proto_toolchain")
 load("@prelude//toolchains/go:system_go_bootstrap_toolchain.bzl", "system_go_bootstrap_toolchain")
 load("@prelude//toolchains/go:system_go_toolchain.bzl", "system_go_toolchain")
 
@@ -60,12 +52,6 @@ def system_demo_toolchains():
         visibility = ["PUBLIC"],
     )
 
-    system_android_aidl_toolchain(
-        name = "android_aidl",
-        android_sdk_tools_target = ":android_sdk_tools",
-        visibility = ["PUBLIC"],
-    )
-
     jdk_system_image(
         name = "jdk_system_image",
         core_for_system_modules_jar = ":android_sdk_tools[core-for-system-modules.jar]",
@@ -84,17 +70,14 @@ def system_demo_toolchains():
         visibility = ["PUBLIC"],
     )
 
-    # With `[android] ndk_path`, C and C++ code for Android apps builds with the NDK.
-    android_ndk_path = read_root_config("android", "ndk_path", None)
-    cxx_attrs = android_ndk_cxx_toolchain_attrs(android_ndk_path) if android_ndk_path else {}
-    system_cxx_toolchain(name = "cxx", visibility = ["PUBLIC"], **cxx_attrs)
+    system_cxx_toolchain(
+        name = "cxx",
+        visibility = ["PUBLIC"],
+    )
 
-    # `[android] core_library_desugaring = true` lets Android apps call `java.*` APIs newer than
-    # their min SDK.
     system_dex_toolchain(
         name = "dex",
         android_sdk_tools_target = ":android_sdk_tools",
-        core_library_desugaring = read_root_config("android", "core_library_desugaring", "false") == "true",
         visibility = ["PUBLIC"],
     )
 
@@ -110,11 +93,6 @@ def system_demo_toolchains():
 
     system_go_toolchain(
         name = "go",
-        visibility = ["PUBLIC"],
-    )
-
-    remote_go_proto_toolchain(
-        name = "go_proto",
         visibility = ["PUBLIC"],
     )
 
@@ -179,27 +157,44 @@ def system_demo_toolchains():
         ],
     )
 
-    # The JDK in `[java] java_home`, else the one whose `java` is on `PATH`.
-    java_home = read_root_config("java", "java_home", None)
-    for tool in ["java", "javac", "jar", "jlink", "jmod"]:
-        system_java_tool(
-            name = tool + "_tool",
-            tool_name = java_home + "/bin/" + tool if java_home else tool,
-            java_home = java_home,
-            java_version = read_root_config("java", "buck2_java_version", "21"),
-            visibility = ["PUBLIC"],
-        )
+    java_home = read_root_config("java", "java_home", "/usr/local/java-runtime/impl/17")
+    system_java_tool(
+        name = "java_tool",
+        tool_name = java_home + "/bin/java",
+        visibility = ["PUBLIC"],
+    )
+
+    system_java_tool(
+        name = "javac_tool",
+        tool_name = java_home + "/bin/javac",
+        visibility = ["PUBLIC"],
+    )
+
+    system_java_tool(
+        name = "jar_tool",
+        tool_name = java_home + "/bin/jar",
+        visibility = ["PUBLIC"],
+    )
+
+    system_java_tool(
+        name = "jlink_tool",
+        tool_name = java_home + "/bin/jlink",
+        visibility = ["PUBLIC"],
+    )
+
+    system_java_tool(
+        name = "jmod_tool",
+        tool_name = java_home + "/bin/jmod",
+        visibility = ["PUBLIC"],
+    )
 
     system_java_lib(
         name = "jrt_fs_jar",
-        jar = java_home + "/lib/jrt-fs.jar" if java_home else None,
+        jar = java_home + "/lib/jrt-fs.jar",
     )
 
     kotlincd_toolchain(
         name = "kotlin",
-        # KSP resolves JDK types, such as `java.lang.String` in Java class files, from this JDK.
-        # Android targets resolve them from `android.jar`.
-        java_binary_for_kotlincd = ":java_tool",
         visibility = ["PUBLIC"],
     )
 
@@ -218,7 +213,8 @@ def system_demo_toolchains():
         visibility = ["PUBLIC"],
     )
 
-    system_prebuilt_jar_toolchain(
+    # TODO(ianc) Make this not a bootstrap toolchain
+    system_prebuilt_jar_bootstrap_toolchain(
         name = "prebuilt_jar",
         java = ":java_tool",
         visibility = ["PUBLIC"],
@@ -226,7 +222,6 @@ def system_demo_toolchains():
 
     system_prebuilt_jar_bootstrap_toolchain(
         name = "prebuilt_jar_bootstrap",
-        generate_snapshot = True,
         java = ":java_tool",
         visibility = ["PUBLIC"],
     )
@@ -239,12 +234,6 @@ def system_demo_toolchains():
 
     remote_python_toolchain(
         name = "python",
-        bootstrap = False,
-        visibility = ["PUBLIC"],
-    )
-
-    system_python_bootstrap_toolchain(
-        name = "python_bootstrap",
         visibility = ["PUBLIC"],
     )
 
@@ -271,11 +260,6 @@ def system_demo_toolchains():
 
     zip_file_toolchain(
         name = "zip_file",
-        visibility = ["PUBLIC"],
-    )
-
-    system_nodejs_toolchain(
-        name = "nodejs",
         visibility = ["PUBLIC"],
     )
 

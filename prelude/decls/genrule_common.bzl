@@ -150,11 +150,11 @@ def _type_arg():
      and is particularly useful for grouping genrules that share an
      underlying logical "type".
 
-     For example, if you have the following `genrule` defined
+     For example, if you have the following `cxx_genrule` defined
      in the root directory of your Buck project
 
     ```
-    genrule(
+    cxx_genrule(
       name = 'cxx_gen',
       type = 'epilog',
       cmd  = 'touch finish.txt; cp finish.txt $OUT',
@@ -162,16 +162,16 @@ def _type_arg():
     )
     ```
 
-     then the following `buck2 uquery` command
+     then the following `buck query` command
 
     ```
-    buck2 uquery "attrfilter( type, 'epilog', '//...' )"
+    buck query "attrfilter( type, 'epilog', '//...' )"
     ```
 
      returns
 
     ```
-    root//:cxx_gen
+    //:cxx_gen
     ```
 """,
         ),

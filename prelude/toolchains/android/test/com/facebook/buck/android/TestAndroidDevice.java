@@ -12,13 +12,15 @@ package com.facebook.buck.android;
 
 import com.facebook.buck.android.exopackage.AndroidDevice;
 import com.facebook.buck.android.exopackage.AndroidIntent;
+import com.facebook.buck.android.exopackage.PackageInfo;
 import com.google.common.collect.ImmutableSortedSet;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import org.jspecify.annotations.Nullable;
+import java.util.Optional;
+import javax.annotation.Nullable;
 
 /** Basic implementation of AndroidDevice for mocking purposes. */
 public class TestAndroidDevice implements AndroidDevice {
@@ -57,17 +59,22 @@ public class TestAndroidDevice implements AndroidDevice {
   }
 
   @Override
+  public Optional<PackageInfo> getPackageInfo(String packageName) throws Exception {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public void uninstallPackage(String packageName) throws Exception {
     throw new UnsupportedOperationException();
   }
 
   @Override
-  public String getContentHash(String path) throws Exception {
+  public String getApkManifestDigest(String packagePath) throws Exception {
     throw new UnsupportedOperationException();
   }
 
   @Override
-  public InstalledApk compareInstalledApk(String packageName, File apk) throws Exception {
+  public String getContentHash(String path) throws Exception {
     throw new UnsupportedOperationException();
   }
 
@@ -83,6 +90,11 @@ public class TestAndroidDevice implements AndroidDevice {
 
   @Override
   public void rmStaleFiles(String packageName) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public AutoCloseable createForward() throws Exception {
     throw new UnsupportedOperationException();
   }
 
@@ -149,7 +161,7 @@ public class TestAndroidDevice implements AndroidDevice {
   }
 
   @Override
-  public List<String> getDiskSpace() {
+  public List<String> getDiskSpace(boolean humanReadable) {
     return Arrays.asList("_", "_", "_");
   }
 

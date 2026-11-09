@@ -10,7 +10,6 @@
 
 package com.facebook.buck.jvm.java.abi.source;
 
-import com.facebook.infer.annotation.Nullsafe;
 import java.util.List;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.type.IntersectionType;
@@ -22,7 +21,6 @@ import javax.lang.model.type.TypeMirror;
  * implementation. It requires a {@link TypeMirror}, but does not depend on any particular
  * implementation of it (beyond the spec).
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 class StandaloneIntersectionType extends StandaloneTypeMirror implements IntersectionType {
 
   private final List<TypeMirror> bounds;

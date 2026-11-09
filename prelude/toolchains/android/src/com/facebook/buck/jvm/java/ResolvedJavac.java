@@ -15,14 +15,12 @@ import com.facebook.buck.core.filesystems.RelPath;
 import com.facebook.buck.jvm.core.BuildTargetValue;
 import com.facebook.buck.jvm.java.abi.source.api.SourceOnlyAbiRuleInfoFactory;
 import com.facebook.buck.util.Escaper;
-import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSortedSet;
 import java.util.function.Function;
-import org.jspecify.annotations.Nullable;
+import javax.annotation.Nullable;
 
 /** Interface for a resolved javac tool. */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public interface ResolvedJavac {
 
   /** An escaper for arguments written to @argfiles. */
@@ -44,8 +42,7 @@ public interface ResolvedJavac {
       @Nullable JarParameters libraryJarParameters,
       AbiGenerationMode abiGenerationMode,
       AbiGenerationMode abiCompatibilityMode,
-      @Nullable SourceOnlyAbiRuleInfoFactory ruleInfoFactory,
-      ImmutableList<RelPath> localClassDirectories);
+      @Nullable SourceOnlyAbiRuleInfoFactory ruleInfoFactory);
 
   String getDescription(ImmutableList<String> options, RelPath pathToSrcsList);
 

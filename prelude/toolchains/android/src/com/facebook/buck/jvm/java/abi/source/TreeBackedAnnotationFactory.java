@@ -10,7 +10,7 @@
 
 package com.facebook.buck.jvm.java.abi.source;
 
-import com.facebook.infer.annotation.Nullsafe;
+import com.facebook.buck.util.liteinfersupport.Nullable;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -19,7 +19,6 @@ import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import javax.lang.model.AnnotatedConstruct;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.AnnotationValue;
@@ -27,7 +26,6 @@ import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.AbstractAnnotationValueVisitor8;
-import org.jspecify.annotations.Nullable;
 
 /**
  * Support for @{link TreeBackedAnnotatedConstruct#getAnnotation}.
@@ -37,7 +35,6 @@ import org.jspecify.annotations.Nullable;
  * of the annotations instead, bypassing javac's support altogether. However, if the annotation
  * processor requests a field that we can't fake, we have to fall back to the underlying annotation.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class TreeBackedAnnotationFactory {
   public static <A extends Annotation> A createOrGetUnderlying(
       TreeBackedAnnotatedConstruct annotatedConstruct,
@@ -99,11 +96,10 @@ public class TreeBackedAnnotationFactory {
         }
         Handler other = (Handler) rawHandler;
         other.populateAnnotation();
-        return Objects.requireNonNull(annotationCache).equals(other.annotationCache);
+        return annotationCache.equals(other.annotationCache);
       }
 
       populateValues();
-      Map<String, AnnotationValue> valueCache = Objects.requireNonNull(this.valueCache);
       if (!valueCache.containsKey(method.getName())) {
         throw new IllegalArgumentException("Unrecognized method: " + method.getName());
       }
@@ -116,7 +112,7 @@ public class TreeBackedAnnotationFactory {
       // Fall back to trying the annotation.
       populateAnnotation();
       try {
-        return Objects.requireNonNull(method.invoke(annotationCache, args));
+        return method.invoke(annotationCache, args);
       } catch (InvocationTargetException e) {
         throw e.getCause();
       }

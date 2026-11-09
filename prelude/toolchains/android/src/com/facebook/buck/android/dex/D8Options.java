@@ -27,9 +27,6 @@ public enum D8Options {
   /** Compile an intermediate result intended for later merging */
   INTERMEDIATE,
 
-  /** Emit each input class and its companions as one intermediate dex unit. */
-  FILE_PER_CLASS_FILE,
-
   /** Don't fill up the primary dex beyond classes that need to be in the primary dex */
   MINIMIZE_PRIMARY_DEX,
 
@@ -38,8 +35,5 @@ public enum D8Options {
 
   /** Fail if D8 produces multiple DEX files when a single output is expected */
   FAIL_ON_MULTIPLE_DEX,
-
-  /** Write each class to its own DEX file in the output directory */
-  FILE_PER_CLASS,
   ;
 }

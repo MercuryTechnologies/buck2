@@ -86,8 +86,8 @@ CxxCompileCommand = record(
     base_compile_cmd = field(cmd_args),
     # The argsfile of arguments from the rule and it's dependencies.
     argsfile = field(CompileArgsfile),
-    # The argsfile to use for Xcode integration. Requires xcode_data subtarget.
-    xcode_argsfile = field(CompileArgsfile | None),
+    # The argsfile to use for Xcode integration.
+    xcode_argsfile = field(CompileArgsfile),
     # The argsfile containing header units args.
     header_units_argsfile = field(CompileArgsfile | None),
     # The argsfile containing header unit stubs args.
@@ -98,10 +98,6 @@ CxxCompileCommand = record(
     category = field(str),
     allow_cache_upload = field(bool),
     allow_content_based_paths = field(bool),
-    # True when the build defs selected an alternate-group toolchain for this
-    # command's target. The action sites below schedule such compiles in the
-    # group's execution group instead of the default group.
-    uses_group_toolchain = field(bool),
 )
 
 # Declared index store output and metadata
@@ -138,15 +134,11 @@ CxxSrcCompileCommand = record(
     error_handler = field([typing.Callable, None], None),
     # Whether to set expect_eligible_for_dedupe on compile actions.
     expect_eligible_for_dedupe = field(bool, False),
-    # Local executor slots the compile action takes.
-    weight = field(int),
 )
 
 CxxSrcPrecompileCommand = record(
-    # Generated umbrella header used as the precompile input.
+    # Source file to compile.
     src = field(Artifact),
-    # Preserve the include tree for PCM output and action naming.
-    include_dir = field(Artifact),
     # The CxxCompileCommand to use to compile this file.
     cxx_compile_cmd = field(CxxCompileCommand),
     # Arguments specific to the source file.
@@ -207,9 +199,4 @@ CxxCompileFlavor = enum(
     # Produces position independent compile outputs
     # using debug flags from toolchain
     "debug",
-    # Light Optimization (experimental).
-    # Produces position independent compile outputs
-    # using the light_opt_exp flags from toolchain.
-    # Light meaning a reduced level of optimizations.
-    "light_opt_exp",
 )

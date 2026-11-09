@@ -28,13 +28,12 @@ load(
     "@prelude//cxx:cxx_sources.bzl",
     "CxxSrcWithFlags",  # @unused Used as a type
 )
-load("@prelude//cxx:cxx_types.bzl", "CxxRuleProviderParams", "CxxRuleSubTargetParams", "xcode_data_enabled")
+load("@prelude//cxx:cxx_types.bzl", "CxxRuleProviderParams", "CxxRuleSubTargetParams")
 load(
     "@prelude//cxx:linker.bzl",
     "SharedLibraryFlagOverrides",
 )
 load("@prelude//ide_integrations/xcode:data.bzl", "XcodeDataInfoKeys")
-load("@prelude//target_stats:target_stats_types.bzl", "TargetStatsInfo")
 load(
     "@prelude//utils:dicts.bzl",
     "flatten_x",
@@ -43,7 +42,7 @@ load("@prelude//utils:expect.bzl", "expect")
 load(":apple_bundle.bzl", "AppleBundlePartListConstructorParams", "get_apple_bundle_part_list")
 load(":apple_bundle_destination.bzl", "AppleBundleDestination", "bundle_relative_path_for_destination")
 load(":apple_bundle_part.bzl", "AppleBundlePart", "assemble_bundle", "bundle_output", "get_bundle_dir_name")
-load(":apple_bundle_types.bzl", "AppleBundleInfo", "AppleBundleResourceInfo")
+load(":apple_bundle_types.bzl", "AppleBundleInfo")
 load(":apple_bundle_utility.bzl", "get_product_name")
 load(
     ":apple_dsym.bzl",
@@ -54,7 +53,7 @@ load(
     "get_apple_dsym_info_json",
     "get_deps_debuggable_infos",
 )
-load(":apple_entitlements.bzl", "embeds_entitlements_in_binary", "entitlements_link_flags")
+load(":apple_entitlements.bzl", "entitlements_link_flags")
 load(":apple_rpaths.bzl", "get_rpath_flags_for_tests")
 load(":apple_sdk.bzl", "get_apple_sdk_name")
 load(":apple_sdk_metadata.bzl", "WatchSimulatorSdkMetadata")
@@ -63,7 +62,6 @@ load(":xcode.bzl", "apple_populate_xcode_attributes")
 load(":xctest_swift_support.bzl", "XCTestSwiftSupportInfo")
 
 _XCTOOLCHAIN_SUB_TARGET = "xctoolchain"
-_XCTOOLCHAIN_FULL_SUB_TARGET = "xctoolchain-full"
 
 def apple_test_impl(ctx: AnalysisContext) -> [list[Provider], Promise]:
     def get_apple_test_providers(deps_providers) -> list[Provider]:
@@ -72,6 +70,17 @@ def apple_test_impl(ctx: AnalysisContext) -> [list[Provider], Promise]:
         test_host_app_bundle = _get_test_host_app_bundle(ctx)
         test_host_app_binary = _get_test_host_app_binary(ctx, test_host_app_bundle)
         ui_test_target_app_bundle = _get_ui_test_target_app_bundle(ctx)
+
+        objc_bridging_header_flags = (
+            [
+                # Disable bridging header -> PCH compilation to mitigate an issue in Xcode 13 beta.
+                "-disable-bridging-pch",
+                "-import-objc-header",
+                cmd_args(ctx.attrs.bridging_header),
+            ]
+            if ctx.attrs.bridging_header
+            else []
+        )
 
         shared_library_flags = ["-bundle"]
 
@@ -88,7 +97,7 @@ def apple_test_impl(ctx: AnalysisContext) -> [list[Provider], Promise]:
             AppleLibraryAdditionalParams(
                 rule_type = "apple_test",
                 extra_exported_link_flags = get_test_framework_linker_flags(ctx) + _get_bundle_loader_flags(test_host_app_binary),
-                extra_swift_compiler_flags = _get_test_framework_search_paths_flags(ctx),
+                extra_swift_compiler_flags = _get_test_framework_search_paths_flags(ctx) + objc_bridging_header_flags,
                 shared_library_flags = SharedLibraryFlagOverrides(
                     # When `-bundle` is used we can't use the `-install_name` args, thus we keep this field empty.
                     shared_library_name_linker_flags_format = [],
@@ -100,7 +109,6 @@ def apple_test_impl(ctx: AnalysisContext) -> [list[Provider], Promise]:
                     compilation_database = True,
                     headers = False,
                     link_group_map = False,
-                    xcode_data = xcode_data_enabled(),
                 ),
                 generate_providers = CxxRuleProviderParams(
                     compilation_database = True,
@@ -147,8 +155,6 @@ def apple_test_impl(ctx: AnalysisContext) -> [list[Provider], Promise]:
                 xctest_swift_support_needed = p.support_needed
             elif isinstance(p, AppleDebuggableInfo):
                 debug_info = project_artifacts(ctx.actions, p.debug_info_tset)
-            elif isinstance(p, TargetStatsInfo):
-                cxx_providers.append(p)
             elif isinstance(p, ValidationInfo):
                 cxx_providers.append(p)
         expect(xctest_swift_support_needed != None, "Expected `XCTestSwiftSupportInfo` provider to be present")
@@ -219,20 +225,15 @@ def apple_test_impl(ctx: AnalysisContext) -> [list[Provider], Promise]:
         ]
 
         sub_targets[_XCTOOLCHAIN_SUB_TARGET] = ctx.attrs._apple_xctoolchain.providers
-        sub_targets[_XCTOOLCHAIN_FULL_SUB_TARGET] = ctx.attrs._apple_xctoolchain_full.providers
 
         return (
-            filter(
-                None,
-                [
-                    DefaultInfo(default_output = xctest_bundle, sub_targets = sub_targets),
-                    _get_test_info(ctx, xctest_bundle, test_host_app_bundle, ui_test_target_app_bundle = ui_test_target_app_bundle),
-                    AppleBundleResourceInfo(resource_output = part_list_output.resource_output),
-                    cxx_library_output.index_store_info,
-                    cxx_library_output.xcode_data_info,
-                    cxx_library_output.cxx_compilationdb_info,
-                ],
-            )
+            [
+                DefaultInfo(default_output = xctest_bundle, sub_targets = sub_targets),
+                _get_test_info(ctx, xctest_bundle, test_host_app_bundle, ui_test_target_app_bundle = ui_test_target_app_bundle),
+                cxx_library_output.index_store_info,
+                cxx_library_output.xcode_data_info,
+                cxx_library_output.cxx_compilationdb_info,
+            ]
             + bundle_result.providers
             + cxx_providers
         )
@@ -270,7 +271,9 @@ def _get_test_info(
 
     test_device_type = AppleTestDeviceType(ctx.attrs.test_device_type)
     if test_device_type == AppleTestDeviceType("default"):
-        test_device_type = get_default_test_device(sdk = get_apple_sdk_name(ctx))
+        # determine the device type from the sdk and platform
+        sdk_name = get_apple_sdk_name(ctx)
+        test_device_type = get_default_test_device(sdk = sdk_name, platform = ctx.attrs.default_target_platform)
     labels.append(tpx_label_for_test_device_type(test_device_type))
 
     remote_execution_properties = None # @oss-enable
@@ -370,7 +373,6 @@ def _xcode_populate_attributes(
 ) -> dict[str, typing.Any]:
     data = apple_populate_xcode_attributes(ctx = ctx, srcs = srcs, argsfiles = argsfiles, product_name = ctx.attrs.name)
     data[XcodeDataInfoKeys.OUTPUT] = xctest_bundle
-    data[XcodeDataInfoKeys.ENTITLEMENTS_IN_BINARY] = embeds_entitlements_in_binary(ctx)
 
     # TODO: We should be able to extract this information in BXL. XcodeData is primarily necessary for derived data from the rules.
     if ctx.attrs.ui_test_target_app:

@@ -26,7 +26,7 @@ def get_attrs_validation_specs(ctx: AnalysisContext) -> list[ValidationSpec]:
 
     return specs
 
-def _attrs_validators_arg() -> dict[str, Attr]:
+def _attrs_validators_arg():
     return {
         _ATTRS_VALIDATORS_NAME: attrs.option(
             attrs.list(attrs.dep(providers = [AttrsValidatorsInfo])),
@@ -34,7 +34,7 @@ def _attrs_validators_arg() -> dict[str, Attr]:
         ),
     }
 
-def _validation_specs_arg() -> dict[str, Attr]:
+def _validation_specs_arg():
     return {
         "validation_specs": attrs.dict(
             attrs.string(),

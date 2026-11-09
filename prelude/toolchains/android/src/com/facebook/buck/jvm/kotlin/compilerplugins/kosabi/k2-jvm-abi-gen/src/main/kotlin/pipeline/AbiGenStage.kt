@@ -8,7 +8,7 @@
  * above-listed licenses.
  */
 
-@file:Suppress("PackageLocationMismatch")
+@file:SuppressWarnings("PackageLocationMismatch")
 
 package com.facebook
 

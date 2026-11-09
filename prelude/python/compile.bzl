@@ -6,14 +6,26 @@
 # of this source tree. You may select, at your option, one of the
 # above-listed licenses.
 
-load(":manifest.bzl", "ManifestInfo", "new_manifest_info")
+load(":manifest.bzl", "ManifestInfo")
 load(":toolchain.bzl", "PythonToolchainInfo")
 
-def compile_manifests(ctx: AnalysisContext, manifests: list[ManifestInfo], mode: str = "UNCHECKED_HASH", output_suffix: str = "") -> ManifestInfo:
-    # packagers only resolve content-based paths under `bytecode_UNCHECKED_HASH`
-    has_content_based_path = mode == "UNCHECKED_HASH" and ctx.attrs._python_toolchain[PythonToolchainInfo].supports_content_based_paths == True
-    output = ctx.actions.declare_output("bytecode_{}{}".format(output_suffix, mode), dir = True, has_content_based_path = has_content_based_path)
-    bytecode_manifest = ctx.actions.declare_output("bytecode_{}{}.manifest".format(output_suffix, mode), has_content_based_path = has_content_based_path)
+PycInvalidationMode = enum(
+    "unchecked_hash",
+    "checked_hash",
+    # timestamp isn't supported at the moment
+    # "timestamp",
+)
+
+def compile_manifests(ctx: AnalysisContext, manifests: list[ManifestInfo]) -> dict[PycInvalidationMode, ManifestInfo]:
+    return {mode: compile_manifests_for_mode(ctx, manifests, mode) for mode in [PycInvalidationMode("unchecked_hash"), PycInvalidationMode("checked_hash")]}
+
+def compile_manifests_for_mode(
+    ctx: AnalysisContext, manifests: list[ManifestInfo], invalidation_mode: PycInvalidationMode = PycInvalidationMode("unchecked_hash")
+) -> ManifestInfo:
+    mode = invalidation_mode.value.upper()
+    has_content_based_path = ctx.attrs._python_toolchain[PythonToolchainInfo].supports_content_based_paths == True
+    output = ctx.actions.declare_output("bytecode_{}".format(mode), dir = True, has_content_based_path = has_content_based_path)
+    bytecode_manifest = ctx.actions.declare_output("bytecode_{}.manifest".format(mode), has_content_based_path = has_content_based_path)
     cmd = [
         ctx.attrs._python_toolchain[PythonToolchainInfo].host_interpreter,
         ctx.attrs._python_toolchain[PythonToolchainInfo].compile,
@@ -32,10 +44,16 @@ def compile_manifests(ctx: AnalysisContext, manifests: list[ManifestInfo], mode:
     # support invalidating cached pyc compile actions by bumping the env var.
     # the value itself is meaningless, just the fact it changes is meaningful.
     # using the PYC magic number for *convenience* only
-    toolchain = ctx.attrs._python_toolchain[PythonToolchainInfo]
-    python_version = toolchain.python_version
-    is_python312 = python_version.version_tuple == (3, 12) if python_version else (toolchain.version and "3.12" in toolchain.version)
-    if is_python312:
+    version = ctx.attrs._python_toolchain[PythonToolchainInfo].version
+    if version and "cinder" in version:
+        # for Cinder, this is a workaround...
+        # this action *should* use the bundled (in-repo) runtime for compilation
+        # (and then the change in the Cinder codebase would be sufficient to invalidate caches)
+        # currently though, the action uses the platform Cinder for PYC compilation,
+        # and these are deployed in-place (no change to toolchain paths),
+        # so we need to force cache invalidation when needed (e.g. for S411091)
+        env["CINDER_DUMMY_PYC_CACHE_BUSTER"] = "3451"
+    elif version and "3.12" in version:
         # for CPython, the magic number *shouldn't* change during the lifetime of a feature release
         # but internally we do make more significant changes (rarely),
         # so for those cases we support forced invalidation using this env var
@@ -44,12 +62,12 @@ def compile_manifests(ctx: AnalysisContext, manifests: list[ManifestInfo], mode:
     hidden = []
     for manifest in manifests:
         cmd.append(manifest.manifest)
-        hidden.append(manifest.hidden_args)
+        hidden.extend([a for a, _ in manifest.artifacts])
     ctx.actions.run(
         cmd_args(cmd, hidden = hidden),
         env = env,
         category = "py_compile",
-        identifier = mode + output_suffix,
+        identifier = mode,
         error_handler = ctx.attrs._python_toolchain[PythonToolchainInfo].python_error_handler,
     )
-    return new_manifest_info(manifest = bytecode_manifest.without_associated_artifacts(), artifacts = [(output, "bytecode")])
+    return ManifestInfo(manifest = bytecode_manifest.without_associated_artifacts(), artifacts = [(output, "bytecode")])

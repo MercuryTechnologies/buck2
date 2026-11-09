@@ -10,24 +10,20 @@
 
 package com.facebook.buck.testrunner;
 
-import com.facebook.buck.test.result.type.ResultType;
 import com.facebook.buck.test.selectors.TestSelectorList;
 import com.facebook.buck.util.environment.Platform;
 import com.facebook.buck.util.environment.PlatformType;
-import com.facebook.infer.annotation.Initializer;
-import com.facebook.infer.annotation.Nullsafe;
 import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.PrintWriter;
+import java.io.PrintWriter; // NOPMD can't depend on Guava
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -37,20 +33,16 @@ import javax.xml.transform.TransformerException;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
-import org.jspecify.annotations.Nullable;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
 /** Base class for both the JUnit and TestNG runners. */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public abstract class BaseRunner {
   protected static final String ENCODING = "UTF-8";
   // This is to be extended when introducing new information into the result .xml file and allow
   // consumers of that information to understand whether the testrunner they're using supports the
   // new features.
   protected static final String[] RUNNER_CAPABILITIES = {"simple_test_selector"};
-  // Exit code with `--exit-code-on-test-failure` when a test failed: the one `buck2 test` uses.
-  private static final int TESTS_FAILED_EXIT_CODE = 32;
 
   /**
    * Flag indicating whether strings coming from external sources should be processed to remove
@@ -69,15 +61,12 @@ public abstract class BaseRunner {
     return text;
   }
 
-  protected @Nullable File outputDirectory;
+  protected File outputDirectory;
   protected List<String> testClassNames;
   protected long defaultTestTimeoutMillis;
   protected TestSelectorList testSelectorList;
   protected boolean isDryRun;
   protected boolean shouldExplainTestSelectors;
-  // A test runner that reads only the exit code, such as buck2's own, needs failures in it.
-  private boolean exitCodeOnTestFailure;
-  private boolean anyTestFailed;
 
   private final TestXmlEscaper attributeEscaper = TestXmlEscaper.ATTRIBUTE_ESCAPER;
   private final TestXmlEscaper contentEscaper = TestXmlEscaper.CONTENT_ESCAPER;
@@ -114,14 +103,11 @@ public abstract class BaseRunner {
               : result.testClassName);
 
       // name attribute
-      test.setAttribute("name", result.testMethodName == null ? "" : result.testMethodName);
+      test.setAttribute("name", result.testMethodName);
 
       // success attribute
       boolean isSuccess = result.isSuccess();
       test.setAttribute("success", Boolean.toString(isSuccess));
-      if (result.type == ResultType.FAILURE) {
-        anyTestFailed = true;
-      }
 
       // type attribute
       test.setAttribute("type", result.type.toString());
@@ -134,16 +120,14 @@ public abstract class BaseRunner {
       Throwable failure = result.failure;
       if (failure != null) {
         String stacktrace = stackTraceToString(failure);
-        test.setAttribute(
-            "stacktrace", Objects.requireNonNull(attributeEscaper.escape(stacktrace)));
+        test.setAttribute("stacktrace", attributeEscaper.escape(stacktrace));
       }
 
       // stdout, if non-empty.
       if (result.stdOut != null) {
         Element stdOutEl = doc.createElement("stdout");
         stdOutEl.appendChild(
-            doc.createTextNode(
-                Objects.requireNonNull(contentEscaper.escape(removeCRIfNeeded(result.stdOut)))));
+            doc.createTextNode(contentEscaper.escape(removeCRIfNeeded(result.stdOut))));
         test.appendChild(stdOutEl);
       }
 
@@ -151,8 +135,7 @@ public abstract class BaseRunner {
       if (result.stdErr != null) {
         Element stdErrEl = doc.createElement("stderr");
         stdErrEl.appendChild(
-            doc.createTextNode(
-                Objects.requireNonNull(contentEscaper.escape(removeCRIfNeeded(result.stdErr)))));
+            doc.createTextNode(contentEscaper.escape(removeCRIfNeeded(result.stdErr))));
         test.appendChild(stdErrEl);
       }
 
@@ -219,7 +202,7 @@ public abstract class BaseRunner {
 
   protected String stackTraceToString(Throwable exc) {
     StringWriter writer = new StringWriter();
-    exc.printStackTrace(new PrintWriter(writer, /* autoFlush */ true)); // can't depend on Guava
+    exc.printStackTrace(new PrintWriter(writer, /* autoFlush */ true)); // NOPMD no Guava
     return writer.toString();
   }
 
@@ -233,7 +216,6 @@ public abstract class BaseRunner {
    *   <li>(string...) fully-qualified names of test classes
    * </ul>
    */
-  @Initializer
   protected void parseArgs(String... args) {
     File outputDirectory = null;
     long defaultTestTimeoutMillis = 0;
@@ -273,9 +255,6 @@ public abstract class BaseRunner {
           break;
         case "--dry-run":
           isDryRun = true;
-          break;
-        case "--exit-code-on-test-failure":
-          exitCodeOnTestFailure = true;
           break;
         case "--output":
           outputDirectory = new File(args[++i]);
@@ -327,10 +306,10 @@ public abstract class BaseRunner {
     try {
       run();
 
-      // Without `--exit-code-on-test-failure`, we're using a successful exit code regardless of
-      // test outcome since JUnitRunner is designed to execute all tests and produce a report of
-      // success or failure.  We've done that successfully if we've gotten here.
-      exitCode = exitCodeOnTestFailure && anyTestFailed ? TESTS_FAILED_EXIT_CODE : 0;
+      // We're using a successful exit code regardless of test outcome since JUnitRunner
+      // is designed to execute all tests and produce a report of success or failure.  We've done
+      // that successfully if we've gotten here.
+      exitCode = 0;
     } catch (Throwable e) {
       e.printStackTrace();
       // We're using a failed exit code here because something in the test runner crashed. We can't

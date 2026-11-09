@@ -26,7 +26,6 @@ load(
     "from_named_set",
 )
 load(":cxx_context.bzl", "get_cxx_platform_info", "get_cxx_toolchain_info")
-load(":cxx_flags.bzl", "cxx_flags_linker_flags")
 load(
     ":cxx_toolchain_types.bzl",
     "LinkerType",
@@ -35,8 +34,6 @@ load(
 
 OBJECTS_SUBTARGET = "objects"
 
-EMPTY_DEFAULT_INFO = DefaultInfo()
-
 # The dependencies, and the default deps (if selected)
 def cxx_attr_deps(ctx: AnalysisContext) -> list[Dependency]:
     deps = ctx.attrs.deps
@@ -44,9 +41,7 @@ def cxx_attr_deps(ctx: AnalysisContext) -> list[Dependency]:
     if getattr(ctx.attrs, "default_deps", "") == "deps":
         toolchain_info = get_cxx_toolchain_info(ctx)
         if toolchain_info.default_deps:
-            # Not `deps.extend`: `deps` is the attribute's own list, which everything else that
-            # reads `ctx.attrs.deps` gets too.
-            deps = deps + toolchain_info.default_deps
+            deps.extend(toolchain_info.default_deps)
 
     deps_query_attr = getattr(ctx.attrs, "deps_query", None)
     if deps_query_attr:
@@ -70,8 +65,8 @@ def cxx_attr_exported_deps(ctx: AnalysisContext) -> list[Dependency]:
 
     return exported_deps
 
-def cxx_attr_linker_flags_all(ctx: AnalysisContext, cxx_flags: list[Dependency] = []) -> LinkerFlags:
-    flags = cxx_attr_linker_flags(ctx, cxx_flags)
+def cxx_attr_linker_flags_all(ctx: AnalysisContext) -> LinkerFlags:
+    flags = cxx_attr_linker_flags(ctx)
 
     local_linker_script_flags_attr = getattr(ctx.attrs, "local_linker_script_flags", None)
     if local_linker_script_flags_attr:
@@ -97,8 +92,8 @@ def cxx_inherited_link_info(first_order_deps: list[Dependency]) -> list[MergedLi
     return filter_and_map_idx(MergedLinkInfo, first_order_deps)
 
 # Linker flags
-def cxx_attr_linker_flags(ctx: AnalysisContext, cxx_flags: list[Dependency] = []) -> list[typing.Any]:
-    linker_flags = cxx_flags_linker_flags(ctx.actions, cxx_flags) + ctx.attrs.linker_flags
+def cxx_attr_linker_flags(ctx: AnalysisContext) -> list[typing.Any]:
+    linker_flags = list(ctx.attrs.linker_flags)
     return linker_flags
 
 def cxx_attr_link_style(ctx: AnalysisContext) -> LinkStyle:

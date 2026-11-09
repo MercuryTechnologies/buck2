@@ -14,36 +14,30 @@ import com.facebook.buck.jvm.java.abi.source.api.SourceOnlyAbiRuleInfoFactory.So
 import com.facebook.buck.jvm.java.plugin.api.BuckJavacTaskListener;
 import com.facebook.buck.jvm.java.plugin.api.BuckJavacTaskProxy;
 import com.facebook.buck.jvm.java.plugin.api.PluginClassLoader;
-import com.facebook.infer.annotation.Nullsafe;
 import java.lang.reflect.Constructor;
 import java.util.function.Supplier;
 import javax.tools.Diagnostic;
-import org.jspecify.annotations.Nullable;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public final class SourceBasedAbiStubber {
-  public static BuckJavacTaskListener newInheritedMemberTypeValidatingTaskListener(
+  public static BuckJavacTaskListener newValidatingTaskListener(
       PluginClassLoader pluginLoader,
       BuckJavacTaskProxy task,
       SourceOnlyAbiRuleInfo ruleInfo,
       Supplier<Boolean> errorsExist,
-      Diagnostic.@Nullable Kind messageKind) {
+      Diagnostic.Kind messageKind) {
     try {
-      String className = "com.facebook.buck.jvm.java.abi.source.ValidatingTaskListener";
-      Class<?> validatingTaskListenerClass = pluginLoader.loadClass(className, Object.class);
-      if (validatingTaskListenerClass == null) {
-        throw new ClassNotFoundException(className);
-      }
+      Class<?> validatingTaskListenerClass =
+          pluginLoader.loadClass(
+              "com.facebook.buck.jvm.java.abi.source.ValidatingTaskListener", Object.class);
       Constructor<?> constructor =
           validatingTaskListenerClass.getConstructor(
               BuckJavacTaskProxy.class,
               SourceOnlyAbiRuleInfo.class,
               Supplier.class,
-              Diagnostic.Kind.class,
-              boolean.class);
+              Diagnostic.Kind.class);
 
       return BuckJavacTaskListener.wrapRealTaskListener(
-          pluginLoader, constructor.newInstance(task, ruleInfo, errorsExist, messageKind, true));
+          pluginLoader, constructor.newInstance(task, ruleInfo, errorsExist, messageKind));
     } catch (ReflectiveOperationException e) {
       throw new RuntimeException(
           "Could not load source-generated ABI validator. Your compiler might not support this. "

@@ -17,8 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.List;
+import org.jetbrains.annotations.Nullable;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
 import org.kohsuke.args4j.Option;
@@ -36,10 +35,11 @@ public class GenerateBuildConfigExecutableMain {
   private String useConstantExpressions;
 
   @Option(name = "--default-values-file", required = true)
-  private List<String> defaultValuesFiles = new ArrayList<>();
+  private String defaultValuesFile;
 
-  @Option(name = "--override-values-file")
-  private List<String> overrideValuesFiles = new ArrayList<>();
+  @Option(name = "--values-file")
+  @Nullable
+  private String valuesFile;
 
   @Option(name = "--output", required = true)
   private String output;
@@ -59,14 +59,20 @@ public class GenerateBuildConfigExecutableMain {
   }
 
   private void run() throws IOException {
+    Path defaultValuesPath = Paths.get(defaultValuesFile);
     Path outputPath = Paths.get(output);
 
-    BuildConfigFields fields = BuildConfigFields.of();
-    for (String path : defaultValuesFiles) {
-      fields = fields.putAll(readFields(path));
-    }
-    for (String path : overrideValuesFiles) {
-      fields = fields.overrideExisting(readFields(path));
+    BuildConfigFields defaultValues =
+        BuildConfigFields.fromFieldDeclarations(Files.readAllLines(defaultValuesPath));
+
+    BuildConfigFields fields;
+    if (valuesFile == null) {
+      fields = defaultValues;
+    } else {
+      Path valuesPath = Paths.get(valuesFile);
+      fields =
+          defaultValues.putAll(
+              BuildConfigFields.fromFieldDeclarations(Files.readAllLines(valuesPath)));
     }
 
     String java =
@@ -75,13 +81,9 @@ public class GenerateBuildConfigExecutableMain {
 
     try (ThrowingPrintWriter writer =
         new ThrowingPrintWriter(new FileOutputStream(outputPath.toFile()))) {
-      writer.printf("%s", java);
+      writer.printf(java);
     }
 
     System.exit(0);
-  }
-
-  private static BuildConfigFields readFields(String path) throws IOException {
-    return BuildConfigFields.fromFieldDeclarations(Files.readAllLines(Paths.get(path)));
   }
 }

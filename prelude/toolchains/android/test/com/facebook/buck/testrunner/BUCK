@@ -46,20 +46,11 @@ standard_java_test(
         "prelude//toolchains/android/third-party:jackson-annotations",
         "prelude//toolchains/android/third-party:jackson-core",
         "prelude//toolchains/android/third-party:jackson-databind",
+        "prelude//toolchains/android/third-party:jsr305",
         "prelude//toolchains/android/third-party:junit",
         "prelude//toolchains/android/third-party:okhttp",
         "prelude//toolchains/android/third-party:okio",
         "prelude//toolchains/android/third-party:tools-sdk-common",
-    ],
-)
-
-buck_kotlin_test(
-    name = "junit_runner_test",
-    srcs = ["JUnitRunnerTest.kt"],
-    deps = [
-        "prelude//toolchains/android/src/com/facebook/buck/testrunner:base",
-        "prelude//toolchains/android/src/com/facebook/buck/testrunner:junit",
-        "prelude//toolchains/android/third-party:junit",
     ],
 )
 
@@ -86,9 +77,6 @@ buck_kotlin_test(
 buck_kotlin_test(
     name = "per_test_coverage_listener_test",
     srcs = ["PerTestJUnitCoverageRunListenerTest.kt"],
-    friend_paths = [
-        "prelude//toolchains/android/src/com/facebook/buck/testrunner:per_test_coverage_base",
-    ],
     deps = [
         "prelude//toolchains/android/src/com/facebook/buck/testrunner:junit",
         "prelude//toolchains/android/src/com/facebook/buck/testrunner:per_test_coverage_base",

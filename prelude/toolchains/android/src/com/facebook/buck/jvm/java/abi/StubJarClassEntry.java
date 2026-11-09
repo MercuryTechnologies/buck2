@@ -13,43 +13,29 @@ package com.facebook.buck.jvm.java.abi;
 import com.facebook.buck.cd.model.java.AbiGenerationMode;
 import com.facebook.buck.jvm.java.abi.kotlin.InlineFunctionScope;
 import com.facebook.buck.jvm.java.abi.kotlin.KotlinMetadataReader;
-import com.facebook.infer.annotation.Nullsafe;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
-import org.jspecify.annotations.Nullable;
+import javax.annotation.Nullable;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
-import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.InnerClassNode;
-import org.objectweb.asm.tree.MethodNode;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 class StubJarClassEntry extends StubJarEntry {
-  private final Set<String> referencedClassNames;
+  @Nullable private final Set<String> referencedClassNames;
   private final Path path;
   private final ClassNode stub;
   private final List<String> kotlinInlineFunctions;
   private final boolean isWithinInlineFunctionScope;
   private final boolean keepSynthetic;
-  private final boolean isFilePrivateKotlinClass;
-  private final boolean stripPrivateNestedMembers;
-  private final Set<String> keptJvmStaticMemberKeys;
-  @Nullable private final String scopeOuterClass;
-  private final Set<String> hiddenDeprecatedMethods;
-  private final List<String> sealedSubclasses;
-  private final Set<String> retainedBodyFieldOwners;
 
   @Nullable
   public static StubJarClassEntry of(
@@ -64,12 +50,6 @@ class StubJarClassEntry extends StubJarEntry {
     boolean isKotlinModule = inlineFunctionScope != null;
     boolean isKotlinClass = false;
     boolean isWithinInlineFunctionScope = false;
-    boolean isFilePrivateKotlinClass = false;
-    boolean stripPrivateNestedMembers = false;
-    Set<String> keptJvmStaticMemberKeys = Collections.emptySet();
-    String scopeOuterClass = null;
-    Set<String> hiddenDeprecatedMethods = Collections.emptySet();
-    List<String> sealedSubclasses = Collections.emptyList();
 
     if (isKotlinModule) {
       // Visit the class (skipping code) without filtering, to gather its annotations and class
@@ -84,31 +64,15 @@ class StubJarClassEntry extends StubJarEntry {
         KotlinMetadataReader.ParsedMetadata parsedMetadata =
             KotlinMetadataReader.readMetadata(kotlinMetadataAnnotation);
 
-        // File-private classes are deferred: StubJar writes them only if a written class's ABI
-        // references them, transitively.
-        isFilePrivateKotlinClass = KotlinMetadataReader.isFilePrivateClass(parsedMetadata);
-        stripPrivateNestedMembers = KotlinMetadataReader.shouldStripNestedMembers(parsedMetadata);
-        if (stripPrivateNestedMembers) {
-          keptJvmStaticMemberKeys =
-              new HashSet<>(AbiFilteringClassVisitor.findJvmStaticMemberKeys(classMetadata));
+        // Exclude Kotlin file-private classes from class-abi. These are compiled to
+        // package-private in bytecode (so ACC_PRIVATE doesn't catch them), but they
+        // are not part of the module's public API. Source-only-abi already excludes them.
+        if (KotlinMetadataReader.isFilePrivateClass(parsedMetadata)) {
+          return null;
         }
 
-        isWithinInlineFunctionScope =
-            Objects.requireNonNull(inlineFunctionScope).captures(path, classMetadata);
-        scopeOuterClass = classMetadata.outerClass;
-        if (scopeOuterClass == null) {
-          // Member classes have no enclosing method, so the OuterClass attribute is absent;
-          // the InnerClasses self-entry names the outer instead. Anonymous and local
-          // classes have no outer name in either place.
-          InnerClassNode self = getInnerClassMetadata(classMetadata);
-          if (self != null) {
-            scopeOuterClass = self.outerName;
-          }
-        }
+        isWithinInlineFunctionScope = inlineFunctionScope.captures(path, classMetadata);
         inlineFunctions = KotlinMetadataReader.getInlineFunctions(parsedMetadata);
-        sealedSubclasses = KotlinMetadataReader.getSealedSubclasses(parsedMetadata);
-        hiddenDeprecatedMethods =
-            new HashSet<>(AbiFilteringClassVisitor.findHiddenDeprecatedMethods(classMetadata));
       }
     }
 
@@ -122,15 +86,7 @@ class StubJarClassEntry extends StubJarEntry {
     ClassReferenceTracker referenceTracker = new ClassReferenceTracker(stub);
     ClassVisitor visitor = referenceTracker;
     if (!isWithinInlineFunctionScope) {
-      visitor =
-          new AbiFilteringClassVisitor(
-              visitor,
-              inlineFunctions,
-              null,
-              keepSynthetic,
-              hiddenDeprecatedMethods,
-              stripPrivateNestedMembers,
-              keptJvmStaticMemberKeys);
+      visitor = new AbiFilteringClassVisitor(visitor, inlineFunctions, keepSynthetic);
     }
 
     // If we want ABIs that are compatible with those generated from source, we add a visitor
@@ -146,38 +102,20 @@ class StubJarClassEntry extends StubJarEntry {
     // own jvm-abi-gen plugin would retain.
     input.visitClass(path, visitor, /* skipCode */ !isKotlinClass);
 
-    if (stripPrivateNestedMembers) {
-      AnnotationNode stubMetadata = findKotlinMetadataAnnotation(stub);
-      if (stubMetadata != null) {
-        KotlinMetadataReader.rewriteMetadataForStrippedMembers(
-            stubMetadata, keptJvmStaticMemberKeys);
-      }
-    }
-
-    Set<String> retainedBodyFieldOwners =
-        isKotlinClass ? collectFieldOwners(stub) : Collections.emptySet();
-
     // Kotlin top functions reside in synthetic classes, we should output ABIs for them.
     if ((isSyntheticClass(stub) && isKotlinModule)
         || !(isSyntheticClass(stub) || isAnonymousOrLocalClass(stub))
         || isWithinInlineFunctionScope
         // The synthetic package-info class is how package annotations are recorded; that one is
         // actually used by the compiler
-        || Objects.requireNonNull(stub.name).endsWith("/package-info")) {
+        || stub.name.endsWith("/package-info")) {
       return new StubJarClassEntry(
           path,
           stub,
           referenceTracker.getReferencedClassNames(),
           inlineFunctions,
           isWithinInlineFunctionScope,
-          keepSynthetic,
-          isFilePrivateKotlinClass,
-          stripPrivateNestedMembers,
-          keptJvmStaticMemberKeys,
-          scopeOuterClass,
-          hiddenDeprecatedMethods,
-          sealedSubclasses,
-          retainedBodyFieldOwners);
+          keepSynthetic);
     }
 
     return null;
@@ -189,27 +127,13 @@ class StubJarClassEntry extends StubJarEntry {
       Set<String> referencedClassNames,
       List<String> kotlinInlineFunctions,
       boolean isWithinInlineFunctionScope,
-      boolean keepSynthetic,
-      boolean isFilePrivateKotlinClass,
-      boolean stripPrivateNestedMembers,
-      Set<String> keptJvmStaticMemberKeys,
-      @Nullable String scopeOuterClass,
-      Set<String> hiddenDeprecatedMethods,
-      List<String> sealedSubclasses,
-      Set<String> retainedBodyFieldOwners) {
+      boolean keepSynthetic) {
     this.path = path;
     this.stub = stub;
     this.referencedClassNames = referencedClassNames;
     this.kotlinInlineFunctions = kotlinInlineFunctions;
     this.isWithinInlineFunctionScope = isWithinInlineFunctionScope;
     this.keepSynthetic = keepSynthetic;
-    this.isFilePrivateKotlinClass = isFilePrivateKotlinClass;
-    this.stripPrivateNestedMembers = stripPrivateNestedMembers;
-    this.keptJvmStaticMemberKeys = keptJvmStaticMemberKeys;
-    this.scopeOuterClass = scopeOuterClass;
-    this.hiddenDeprecatedMethods = hiddenDeprecatedMethods;
-    this.sealedSubclasses = sealedSubclasses;
-    this.retainedBodyFieldOwners = retainedBodyFieldOwners;
   }
 
   @Override
@@ -227,69 +151,19 @@ class StubJarClassEntry extends StubJarEntry {
     return isWithinInlineFunctionScope;
   }
 
-  @Override
-  public boolean isFilePrivateKotlinClass() {
-    return isFilePrivateKotlinClass;
-  }
-
-  @Override
-  @Nullable
-  public String getClassName() {
-    return stub.name;
-  }
-
-  @Override
-  public Set<String> getReferencedClassNames() {
-    return referencedClassNames;
-  }
-
-  @Override
-  public List<String> getSealedSubclasses() {
-    return sealedSubclasses;
-  }
-
-  @Override
-  public Set<String> getRetainedBodyFieldOwners() {
-    return retainedBodyFieldOwners;
-  }
-
-  @Override
-  @Nullable
-  public String getScopeOuterClass() {
-    return scopeOuterClass;
-  }
-
   private InputStream openInputStream() {
     ClassWriter writer = new ClassWriter(0);
     ClassVisitor visitor = writer;
     if (!isWithinInlineFunctionScope) {
-      visitor = new InnerClassSortingClassVisitor(Objects.requireNonNull(stub.name), visitor);
+      visitor = new InnerClassSortingClassVisitor(stub.name, visitor);
       visitor =
           new AbiFilteringClassVisitor(
-              visitor,
-              kotlinInlineFunctions,
-              referencedClassNames,
-              keepSynthetic,
-              hiddenDeprecatedMethods,
-              stripPrivateNestedMembers,
-              keptJvmStaticMemberKeys);
+              visitor, kotlinInlineFunctions, referencedClassNames, keepSynthetic);
     }
 
     stub.accept(visitor);
 
     return new ByteArrayInputStream(writer.toByteArray());
-  }
-
-  private static Set<String> collectFieldOwners(ClassNode stub) {
-    Set<String> owners = new HashSet<>();
-    for (MethodNode method : stub.methods) {
-      for (AbstractInsnNode insn : method.instructions) {
-        if (insn instanceof FieldInsnNode) {
-          owners.add(((FieldInsnNode) insn).owner);
-        }
-      }
-    }
-    return owners;
   }
 
   private static boolean isSyntheticClass(ClassNode node) {
@@ -310,23 +184,12 @@ class StubJarClassEntry extends StubJarEntry {
 
   @Nullable
   private static InnerClassNode getInnerClassMetadata(ClassNode node) {
-    String name = Objects.requireNonNull(node.name);
+    String name = node.name;
     return getInnerClassMetadata(node, name);
   }
 
-  static List<String> readInlineFunctions(LibraryReader input, Path path) throws IOException {
-    ClassNode classMetadata = new ClassNode(Opcodes.ASM9);
-    input.visitClass(path, classMetadata, true);
-    AnnotationNode kotlinMetadataAnnotation = findKotlinMetadataAnnotation(classMetadata);
-    if (kotlinMetadataAnnotation == null) {
-      return Collections.emptyList();
-    }
-    return KotlinMetadataReader.getInlineFunctions(
-        KotlinMetadataReader.readMetadata(kotlinMetadataAnnotation));
-  }
-
   @Nullable
-  static AnnotationNode findKotlinMetadataAnnotation(ClassNode node) {
+  private static AnnotationNode findKotlinMetadataAnnotation(ClassNode node) {
     if (node.visibleAnnotations == null) {
       return null;
     }
@@ -338,8 +201,8 @@ class StubJarClassEntry extends StubJarEntry {
 
   @Nullable
   private static InnerClassNode getInnerClassMetadata(ClassNode node, String className) {
-    for (InnerClassNode innerClass : Objects.requireNonNull(node.innerClasses)) {
-      if (Objects.requireNonNull(innerClass.name).equals(className)) {
+    for (InnerClassNode innerClass : node.innerClasses) {
+      if (innerClass.name.equals(className)) {
         return innerClass;
       }
     }
@@ -384,15 +247,14 @@ class StubJarClassEntry extends StubJarEntry {
             }
 
             // References to other classes get sorted.
-            return Objects.requireNonNull(o1.name).compareTo(o2.name);
+            return o1.name.compareTo(o2.name);
           });
 
-      ClassVisitor delegate = Objects.requireNonNull(cv);
       for (InnerClassNode innerClass : innerClasses) {
-        innerClass.accept(delegate);
+        innerClass.accept(cv);
       }
 
-      nestMembers.stream().sorted().forEach(nestMember -> delegate.visitNestMember(nestMember));
+      nestMembers.stream().sorted().forEach(nestMember -> cv.visitNestMember(nestMember));
 
       super.visitEnd();
     }

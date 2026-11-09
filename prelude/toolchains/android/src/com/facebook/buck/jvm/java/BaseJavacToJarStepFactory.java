@@ -15,15 +15,13 @@ import com.facebook.buck.core.filesystems.RelPath;
 import com.facebook.buck.jvm.core.BuildTargetValue;
 import com.facebook.buck.step.isolatedsteps.IsolatedStep;
 import com.facebook.buck.step.isolatedsteps.common.MkdirIsolatedStep;
-import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.collect.ImmutableList;
-import org.jspecify.annotations.Nullable;
+import javax.annotation.Nullable;
 
 /**
  * Java implementation of compile to jar steps factory that doesn't depend on internal build graph
  * datastructures, and only knows how to create compile steps.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class BaseJavacToJarStepFactory extends BaseCompileToJarStepFactory<JavaExtraParams> {
   public BaseJavacToJarStepFactory() {}
 
@@ -43,7 +41,7 @@ public class BaseJavacToJarStepFactory extends BaseCompileToJarStepFactory<JavaE
       ResolvedJavac resolvedJavac,
       @Nullable ActionMetadata actionMetadata,
       JavaExtraParams extraParams,
-      @Nullable JarParameters abiJarParameters,
+      JarParameters abiJarParameters,
       boolean mixedCompilation) {
 
     CompilerOutputPaths outputPath = compilerOutputPathsValue.getByType(invokingRule.getType());
@@ -60,7 +58,6 @@ public class BaseJavacToJarStepFactory extends BaseCompileToJarStepFactory<JavaE
             buckOut,
             compilerOutputPathsValue,
             parameters,
-            extraParams.getSkipIfNoCompilationUnits(),
             abiJarParameters,
             null,
             mixedCompilation));

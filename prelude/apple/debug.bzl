@@ -54,10 +54,7 @@ AggregatedAppleDebugInfo = record(
     sub_targets = field(dict[str, list[DefaultInfo]]),
 )
 
-# `select_debug_info` is `AppleSelectiveDebuggingInfo.select_debug_info`, when set.
-def get_aggregated_debug_info(
-    ctx: AnalysisContext, debug_infos: list[AppleDebuggableInfo], select_debug_info: typing.Callable | None = None
-) -> AggregatedAppleDebugInfo:
+def get_aggregated_debug_info(ctx: AnalysisContext, debug_infos: list[AppleDebuggableInfo]) -> AggregatedAppleDebugInfo:
     all_debug_info_tsets = []
     full_debug_info_tsets = []
     debug_info_map = {}
@@ -80,31 +77,19 @@ def get_aggregated_debug_info(
         children = all_debug_info_tsets,
     )
     sub_targets = {}
-    if select_debug_info:
-        selected_debug_info = select_debug_info(ctx, debug_info_tset, "debuginfo.selected")
-        sub_targets[DEBUGINFO_SUBTARGET] = [
-            DefaultInfo(
-                default_output = selected_debug_info.paths,
-                # Materializing the paths file brings the selected artifacts, since
-                # it lives in the directory, but an action that depends on
-                # `[debuginfo]` needs the directory itself as an input.
-                other_outputs = [selected_debug_info.artifacts],
-            ),
-        ]
-    else:
-        sub_targets[DEBUGINFO_SUBTARGET] = [
-            DefaultInfo(
-                default_output = ctx.actions.write(
-                    "debuginfo.artifacts",
-                    project_artifacts(
-                        actions = ctx.actions,
-                        tsets = debug_info_tset,
-                    ),
-                    with_inputs = True,
-                    has_content_based_path = False,
-                )
-            ),
-        ]
+    sub_targets[DEBUGINFO_SUBTARGET] = [
+        DefaultInfo(
+            default_output = ctx.actions.write(
+                "debuginfo.artifacts",
+                project_artifacts(
+                    actions = ctx.actions,
+                    tsets = debug_info_tset,
+                ),
+                with_inputs = True,
+                has_content_based_path = False,
+            )
+        ),
+    ]
 
     full_debug_info_tset = make_artifact_tset(
         actions = ctx.actions,

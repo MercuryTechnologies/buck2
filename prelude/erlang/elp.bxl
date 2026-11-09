@@ -101,7 +101,7 @@ def _build_alias_map(ctx, targets):
             visited.append(cur)
             cur = raw_map[cur]
         if cur in raw_map:
-            print("alias chain starting at {} exceeds 10 hops — possible cycle, truncating".format(src))  # buildifier: disable=print
+            warning("alias chain starting at {} exceeds 10 hops — possible cycle, truncating".format(src))
         for v in visited:
             alias_map[v] = cur
     return alias_map
@@ -130,7 +130,7 @@ def _elp_config(ctx):
     # Build a single alias map from the full configured dep graph.
     # deps() already follows alias→actual edges transitively, so alias
     # actuals are always in all_targets.  The alias map is still needed to
-    # translate alias labels (e.g. //third-party/erlang/vendor:foo in a deps
+    # translate alias labels (e.g. //third-party/erlang:foo in a deps
     # attribute) to actual target labels that match result dict keys.
     alias_map = _build_alias_map(ctx, all_targets)
 
@@ -178,10 +178,6 @@ def _elp_config(ctx):
         if deps:
             deps_list = [_resolve_target_label(tgt.raw_target(), alias_map) for tgt in deps.value()]
 
-        test_binary_lib = attrs.get("_test_binary_lib")
-        if test_binary_lib:
-            deps_list.append(_resolve_target_label(test_binary_lib.value().raw_target(), alias_map))
-
         apps = attrs.get("applications")
         if apps:
             apps_list = [_resolve_target_label(tgt.raw_target(), alias_map) for tgt in apps.value()]
@@ -189,15 +185,6 @@ def _elp_config(ctx):
         included_apps = attrs.get("included_applications")
         if included_apps:
             included_apps_list = [_resolve_target_label(tgt.raw_target(), alias_map) for tgt in included_apps.value()]
-
-        # These end up verbatim in the generated `.app` file, so unlike the
-        # attributes above they hold application names, not target labels.
-        extra_properties_map = {}
-        extra_properties = attrs.get("extra_properties")
-        if extra_properties:
-            # Absent on target types that do not declare the attribute at all,
-            # and `None` on those that declare it and leave it unset.
-            extra_properties_map = extra_properties.value() or {}
 
         is_generated = "generated" in attrs.get("labels").value()
         gen_srcs = []
@@ -236,7 +223,6 @@ def _elp_config(ctx):
             apps = apps_list,
             included_apps = included_apps_list,
             extra_includes = extra_includes_list,
-            extra_properties = extra_properties_map,
             origin = typ,
         )
 
@@ -288,7 +274,7 @@ def _as_build(artifact):
     return {"type": "build", "value": artifact}
 
 def _as_error(error):
-    print("ERROR: {}".format(error))  # buildifier: disable=print
+    warning("ERROR: {}".format(error))
     return {"type": "error", "value": error}
 
 # ------------------ INTERFACE ------------------

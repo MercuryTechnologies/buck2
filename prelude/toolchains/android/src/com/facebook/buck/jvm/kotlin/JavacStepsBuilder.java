@@ -20,17 +20,12 @@ import com.facebook.buck.jvm.java.CompilerOutputPathsValue;
 import com.facebook.buck.jvm.java.CompilerParameters;
 import com.facebook.buck.jvm.java.JarParameters;
 import com.facebook.buck.jvm.java.JavaExtraParams;
-import com.facebook.buck.jvm.java.ReducedClasspathSourceOnlyAbiRuleInfoFactory;
 import com.facebook.buck.jvm.java.ResolvedJavac;
 import com.facebook.buck.jvm.java.ResolvedJavacOptions;
-import com.facebook.buck.jvm.java.abi.source.api.SourceOnlyAbiRuleInfoFactory;
 import com.facebook.buck.step.isolatedsteps.IsolatedStep;
-import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSortedSet;
-import org.jspecify.annotations.Nullable;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class JavacStepsBuilder {
   private static final PathMatcher KOTLIN_PATH_MATCHER = FileExtensionMatcher.of("kt");
 
@@ -49,10 +44,9 @@ public class JavacStepsBuilder {
       ResolvedJavacOptions resolvedJavacOptions,
       ImmutableList<RelPath> declaredClasspathEntries,
       ImmutableList<AbsPath> extraClassPaths,
-      ImmutableList<AbsPath> applicabilityClasspath,
       ImmutableList<RelPath> outputDirectories,
       ImmutableSortedSet.Builder<RelPath> sourceBuilder,
-      @Nullable JarParameters abiJarParameter) {
+      JarParameters abiJarParameter) {
 
     // Note that this filters out only .kt files, so this keeps both .java and .src.zip files.
     ImmutableSortedSet<RelPath> javaSourceFiles =
@@ -65,23 +59,6 @@ public class JavacStepsBuilder {
       return;
     }
 
-    SourceOnlyAbiRuleInfoFactory ruleInfoFactory = parameters.getSourceOnlyAbiRuleInfoFactory();
-    if (ruleInfoFactory != null) {
-      ruleInfoFactory =
-          new ReducedClasspathSourceOnlyAbiRuleInfoFactory(
-              ruleInfoFactory,
-              ImmutableList.<AbsPath>builder()
-                  .addAll(applicabilityClasspath)
-                  .addAll(extraClassPaths)
-                  .build()
-                  .stream()
-                  .map(AbsPath::getPath)
-                  .collect(ImmutableList.toImmutableList()),
-              outputDirectories.stream()
-                  .map(dir -> buildCellRootPath.resolve(dir).getPath())
-                  .collect(ImmutableList.toImmutableList()));
-    }
-
     CompilerParameters javacParameters =
         new CompilerParameters(
             javaSourceFiles,
@@ -92,8 +69,7 @@ public class JavacStepsBuilder {
             parameters.getAbiGenerationMode(),
             parameters.getAbiCompatibilityMode(),
             parameters.getShouldTrackClassUsage(),
-            ruleInfoFactory,
-            outputDirectories);
+            parameters.getSourceOnlyAbiRuleInfoFactory());
 
     // Indicate no annotation processing required from this factory.  It is already handled by the
     // Kotlin factory, when it resolves javac's options.
@@ -108,10 +84,7 @@ public class JavacStepsBuilder {
         steps,
         resolvedJavac,
         null,
-        JavaExtraParams.of(
-            resolvedJavacOptions,
-            /* addAnnotationPath */ false,
-            /* skipIfNoCompilationUnits */ true),
+        JavaExtraParams.of(resolvedJavacOptions, /* addAnnotationPath */ false),
         abiJarParameter,
         true);
   }

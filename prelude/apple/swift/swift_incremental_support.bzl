@@ -6,12 +6,7 @@
 # of this source tree. You may select, at your option, one of the
 # above-listed licenses.
 
-load("@prelude//apple:apple_utility.bzl", "get_module_name")
-load(
-    "@prelude//apple/swift:swift_toolchain_types.bzl",
-    "SwiftObjectFormat",
-    "SwiftToolchainInfo",  # @unused Used as a type
-)
+load("@prelude//apple/swift:swift_toolchain_types.bzl", "SwiftObjectFormat")
 load("@prelude//apple/swift:swift_types.bzl", "SwiftCompilationModes")
 load(
     "@prelude//cxx:cxx_sources.bzl",
@@ -54,7 +49,6 @@ SwiftmoduleIncrementalCompilationOutput = record(
     skip_incremental_outputs = field(bool),
     swiftdeps = field(list[Artifact]),
     depfiles = field(list[Artifact]),
-    swiftdoc = field(Artifact),
 )
 
 SwiftCompilationMode = enum(*SwiftCompilationModes)
@@ -67,9 +61,6 @@ INCREMENTAL_SWIFT_COMPILE_MAX_NUM_THREADS = 6
 # This is the default, but specifying it explicitly
 # is clearer.
 INCREMENTAL_SWIFT_COMPILE_BATCH_SIZE = 25
-
-_SWIFT_INCREMENTAL_DIR = "__swift_incremental__"
-_SWIFT_MODULE_INCREMENTAL_DIR = "__swift_module_incremental__"
 
 def should_build_swift_incrementally(ctx: AnalysisContext) -> bool:
     toolchain = get_swift_toolchain_info(ctx)
@@ -102,11 +93,6 @@ def get_incremental_swiftmodule_compilation_flags(ctx: AnalysisContext, srcs: li
     the WMO path.
     """
     output_file_map_data = _get_swiftmodule_output_file_map(ctx, srcs)
-    uses_content_based_paths = get_uses_content_based_paths(ctx)
-
-    # The emit-module job writes the swiftdoc next to the swiftmodule, and the
-    # driver only skips that job when all of its outputs exist.
-    swiftdoc = ctx.actions.declare_output(get_module_name(ctx) + ".swiftdoc", has_content_based_path = uses_content_based_paths)
 
     # The emit-module-separately job is a single driver task, so we don't
     # pass `-j` or `-driver-batch-size-limit` — the driver picks defaults.
@@ -117,10 +103,11 @@ def get_incremental_swiftmodule_compilation_flags(ctx: AnalysisContext, srcs: li
             "-experimental-emit-module-separately",
             "-incremental",
         ],
-        hidden = [output.as_output() for output in output_file_map_data.outputs + [swiftdoc]],
+        hidden = [output.as_output() for output in output_file_map_data.outputs],
     )
 
     skip_incremental_outputs = _get_skip_swift_incremental_outputs(ctx)
+    uses_content_based_paths = get_uses_content_based_paths(ctx)
     if get_swift_incremental_logging_enabled(ctx):
         cmd.add([
             "-driver-show-incremental",
@@ -131,9 +118,7 @@ def get_incremental_swiftmodule_compilation_flags(ctx: AnalysisContext, srcs: li
         # When skipping incremental outputs, we write the contents of the
         # output_file_map in the swift wrapper and need to ensure this is
         # an output file (vs being an input in normal cases)
-        output_map_artifact = ctx.actions.declare_output(
-            _SWIFT_MODULE_INCREMENTAL_DIR + "/output_file_map.json", has_content_based_path = uses_content_based_paths
-        )
+        output_map_artifact = ctx.actions.declare_output("__swift_module_incremental__/output_file_map.json", has_content_based_path = uses_content_based_paths)
         cmd.add(
             "-Xwrapper",
             "-skip-incremental-outputs",
@@ -141,7 +126,10 @@ def get_incremental_swiftmodule_compilation_flags(ctx: AnalysisContext, srcs: li
             output_map_artifact.as_output(),
         )
     elif get_incremental_file_hashing_enabled(ctx):
-        cmd.add("-enable-incremental-file-hashing")
+        cmd.add(
+            "-enable-incremental-file-hashing",
+            "-avoid-emit-module-source-info",
+        )
     if get_incremental_remote_outputs_enabled(ctx):
         cmd.add(
             "-Xwrapper",
@@ -159,7 +147,6 @@ def get_incremental_swiftmodule_compilation_flags(ctx: AnalysisContext, srcs: li
         skip_incremental_outputs = skip_incremental_outputs,
         swiftdeps = output_file_map_data.swiftdeps,
         depfiles = output_file_map_data.depfiles,
-        swiftdoc = swiftdoc,
     )
 
 def _get_incremental_num_threads(num_srcs: int) -> int:
@@ -195,11 +182,11 @@ def should_build_swiftmodule_incrementally(ctx: AnalysisContext) -> bool:
 def get_incremental_remote_outputs_enabled(ctx: AnalysisContext):
     return getattr(ctx.attrs, "incremental_remote_outputs", False)
 
-def get_uses_content_based_paths(ctx, toolchain: SwiftToolchainInfo | None = None):
+def get_uses_content_based_paths(ctx):
     if getattr(ctx.attrs, "has_content_based_path", None) != None:
         return ctx.attrs.has_content_based_path
 
-    toolchain = toolchain or get_swift_toolchain_info(ctx)
+    toolchain = get_swift_toolchain_info(ctx)
     return toolchain.uses_content_based_paths
 
 def _get_incremental_compilation_flags_and_objects(
@@ -258,7 +245,7 @@ def _get_incremental_compilation_flags_and_objects(
         # When skipping incremental outputs, we write the contents of the
         # output_file_map in the swift wrapper and need to ensure this is
         # an output file (vs being an input in normal cases)
-        output_map_artifact = ctx.actions.declare_output(_SWIFT_INCREMENTAL_DIR + "/output_file_map.json", has_content_based_path = uses_content_based_paths)
+        output_map_artifact = ctx.actions.declare_output("__swift_incremental__/output_file_map.json", has_content_based_path = uses_content_based_paths)
         cmd.add(
             "-Xwrapper",
             "-skip-incremental-outputs",
@@ -266,7 +253,10 @@ def _get_incremental_compilation_flags_and_objects(
             output_map_artifact.as_output(),
         )
     elif get_incremental_file_hashing_enabled(ctx):
-        cmd.add("-enable-incremental-file-hashing")
+        cmd.add(
+            "-enable-incremental-file-hashing",
+            "-avoid-emit-module-source-info",
+        )
     if get_incremental_remote_outputs_enabled(ctx):
         incremental_remote_outputs = True
         cmd.add(
@@ -291,21 +281,6 @@ def _get_incremental_compilation_flags_and_objects(
         swiftdoc = output_swiftdoc,
     )
 
-def _declare_build_record_dir(ctx: AnalysisContext, incremental_dir: str) -> Artifact:
-    # The driver's build record (`swift-dependencies` of the "" entry) lives
-    # in a directory output rather than being declared as a file: the driver
-    # can also keep state in files next to it that do not exist after every
-    # build, and files Buck does not track are deleted by `buck2 clean --stale`.
-    return ctx.actions.declare_output(
-        incremental_dir + "/record",
-        dir = True,
-        has_content_based_path = get_uses_content_based_paths(ctx),
-    )
-
-def _build_record_path(record_dir: Artifact) -> cmd_args:
-    # swift-driver doesn't respect extension for root swiftdeps file and it always has to be `.priors`.
-    return cmd_args(record_dir, format = "{}/module-build-record.priors", delimiter = "")
-
 def _get_output_file_map(ctx: AnalysisContext, srcs: list[CxxSrcWithFlags]) -> _OutputFileMapData:
     uses_content_based_paths = get_uses_content_based_paths(ctx)
     if _get_skip_swift_incremental_outputs(ctx):
@@ -317,33 +292,32 @@ def _get_output_file_map(ctx: AnalysisContext, srcs: list[CxxSrcWithFlags]) -> _
 
         for src in srcs:
             file_name = src.file.basename
-            output_artifact = ctx.actions.declare_output(
-                _SWIFT_INCREMENTAL_DIR + "/objects/" + file_name + ".o", has_content_based_path = uses_content_based_paths
-            )
+            output_artifact = ctx.actions.declare_output("__swift_incremental__/objects/" + file_name + ".o", has_content_based_path = uses_content_based_paths)
             artifacts.append(output_artifact)
             all_outputs.append(output_artifact)
     else:
-        record_dir = _declare_build_record_dir(ctx, _SWIFT_INCREMENTAL_DIR)
+        # swift-driver doesn't respect extension for root swiftdeps file and it always has to be `.priors`.
+        module_swiftdeps = ctx.actions.declare_output(
+            "__swift_incremental__/swiftdeps/module-build-record.priors", has_content_based_path = uses_content_based_paths
+        )
         output_file_map = {
             "": {
-                "swift-dependencies": _build_record_path(record_dir),
+                "swift-dependencies": module_swiftdeps,
             },
         }
-        all_outputs = [record_dir]
-        swiftdeps = [record_dir]
+        all_outputs = [module_swiftdeps]
+        swiftdeps = [module_swiftdeps]
         artifacts = []
         depfiles = []
         toolchain = get_swift_toolchain_info(ctx)
 
         for src in srcs:
             file_name = src.file.basename
-            output_artifact = ctx.actions.declare_output(
-                _SWIFT_INCREMENTAL_DIR + "/objects/" + file_name + ".o", has_content_based_path = uses_content_based_paths
-            )
+            output_artifact = ctx.actions.declare_output("__swift_incremental__/objects/" + file_name + ".o", has_content_based_path = uses_content_based_paths)
             artifacts.append(output_artifact)
             all_outputs.append(output_artifact)
             swiftdeps_artifact = ctx.actions.declare_output(
-                _SWIFT_INCREMENTAL_DIR + "/swiftdeps/" + file_name + ".swiftdeps", has_content_based_path = uses_content_based_paths
+                "__swift_incremental__/swiftdeps/" + file_name + ".swiftdeps", has_content_based_path = uses_content_based_paths
             )
             output_file_map[src.file] = {
                 "object": output_artifact,
@@ -351,10 +325,8 @@ def _get_output_file_map(ctx: AnalysisContext, srcs: list[CxxSrcWithFlags]) -> _
             }
             swiftdeps.append(swiftdeps_artifact)
             all_outputs.append(swiftdeps_artifact)
-            if toolchain.use_depsfiles and not get_incremental_file_hashing_enabled(ctx) and not get_incremental_split_actions(ctx):
-                deps_artifact = ctx.actions.declare_output(
-                    _SWIFT_INCREMENTAL_DIR + "/objects/" + file_name + ".d", has_content_based_path = uses_content_based_paths
-                )
+            if toolchain.use_depsfiles and not get_incremental_file_hashing_enabled(ctx):
+                deps_artifact = ctx.actions.declare_output("__swift_incremental__/objects/" + file_name + ".d", has_content_based_path = uses_content_based_paths)
                 depfiles.append(deps_artifact)
                 all_outputs.append(deps_artifact)
 
@@ -377,17 +349,19 @@ def _get_swiftmodule_output_file_map(ctx: AnalysisContext, srcs: list[CxxSrcWith
             depfiles = [],
         )
 
-    record_dir = _declare_build_record_dir(ctx, _SWIFT_MODULE_INCREMENTAL_DIR)
+    module_swiftdeps = ctx.actions.declare_output(
+        "__swift_module_incremental__/swiftdeps/module-build-record.priors", has_content_based_path = uses_content_based_paths
+    )
     output_file_map = {
         "": {
-            "swift-dependencies": _build_record_path(record_dir),
+            "swift-dependencies": module_swiftdeps,
         },
     }
 
     # For incremental swiftmodule generation, we need to capture the set of
     # incremental output files they produce.
     per_source_dir = ctx.actions.declare_output(
-        _SWIFT_MODULE_INCREMENTAL_DIR + "/per_source_incremental", dir = True, has_content_based_path = uses_content_based_paths
+        "__swift_module_incremental__/per_source_incremental", dir = True, has_content_based_path = uses_content_based_paths
     )
     for src in srcs:
         file_name = src.file.basename
@@ -399,8 +373,8 @@ def _get_swiftmodule_output_file_map(ctx: AnalysisContext, srcs: list[CxxSrcWith
 
     return _OutputFileMapData(
         artifacts = [],
-        outputs = [record_dir, per_source_dir],
+        outputs = [module_swiftdeps, per_source_dir],
         output_file_map = output_file_map,
-        swiftdeps = [record_dir, per_source_dir],
+        swiftdeps = [module_swiftdeps, per_source_dir],
         depfiles = [],
     )

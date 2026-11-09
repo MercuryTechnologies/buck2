@@ -10,7 +10,7 @@
 
 package com.facebook.buck.jvm.java.plugin.adapter;
 
-import com.facebook.infer.annotation.Nullsafe;
+import com.facebook.buck.util.liteinfersupport.Nullable;
 import java.io.Writer;
 import java.util.List;
 import java.util.Map;
@@ -24,10 +24,8 @@ import javax.lang.model.element.Name;
 import javax.lang.model.element.PackageElement;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.util.Elements;
-import org.jspecify.annotations.Nullable;
 
 /** Delegates all method calls to an inner instance of {@link Elements}. */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 class DelegatingElements implements Elements {
   private final Elements inner;
 

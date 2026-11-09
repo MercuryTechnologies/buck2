@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.zip.Deflater;
 import org.jetbrains.annotations.Nullable;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
@@ -69,16 +68,15 @@ public class MergeAssetsExecutableMain {
   @Option(name = "--binary-type", usage = "either 'apk' or 'aab'")
   private @Nullable String binaryType = null;
 
-  @Option(
-      name = "--compression-level",
-      usage = "deflate level, from 1 to 9, of the entries that are compressed (default: 9)")
-  private int compressionLevel = Deflater.BEST_COMPRESSION;
+  @Option(name = "--optimized-processing", usage = "enable optimized resource processing")
+  private boolean optimizedProcessing = false;
 
   public static void main(String[] args) throws IOException {
     MergeAssetsExecutableMain main = new MergeAssetsExecutableMain();
     CmdLineParser parser = new CmdLineParser(main);
     try {
       parser.parseArgument(args);
+      ResourceProcessingConfig.setOptimizationsEnabled(main.optimizedProcessing);
       main.run();
       System.exit(0);
     } catch (CmdLineException e) {
@@ -115,8 +113,7 @@ public class MergeAssetsExecutableMain {
         dirs,
         ImmutableSet.copyOf(extraNoCompressAssetExtensions),
         Optional.ofNullable(extraNoCompressRegex),
-        MergeAssetsUtils.BinaryType.valueOf(Objects.requireNonNull(binaryType).toUpperCase()),
-        compressionLevel);
+        MergeAssetsUtils.BinaryType.valueOf(Objects.requireNonNull(binaryType).toUpperCase()));
 
     if (outputApkHash != null) {
       Files.writeString(

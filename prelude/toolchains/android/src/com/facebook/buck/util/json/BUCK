@@ -6,23 +6,8 @@ oncall("android_devxx")
 source_listing()
 
 buck_java_library(
-    name = "string_list_maps",
-    srcs = ["JsonStringListMaps.java"],
-    tests = [
-        "prelude//toolchains/android/test/com/facebook/buck/util/json:json",
-    ],
-    visibility = [
-        "PUBLIC",
-    ],
-    deps = [
-        "prelude//toolchains/android/third-party:infer-annotations",
-        "prelude//toolchains/android/third-party:jackson-core",
-    ],
-)
-
-buck_java_library(
     name = "json",
-    srcs = ["ObjectMappers.java"],
+    srcs = glob(["*.java"]),
     tests = [
         "prelude//toolchains/android/test/com/facebook/buck/util/json:json",
     ],
@@ -31,7 +16,6 @@ buck_java_library(
     ],
     deps = [
         "prelude//toolchains/android/src/com/facebook/buck/core/filesystems:filesystems",
-        "prelude//toolchains/android/third-party:infer-annotations",
         "prelude//toolchains/android/third-party:jackson-datatype-guava",
         "prelude//toolchains/android/third-party:jackson-datatype-jdk8",
         "prelude//toolchains/android/third-party:jackson-module-kotlin",
@@ -43,6 +27,5 @@ buck_java_library(
         "prelude//toolchains/android/third-party:kotlin-stdlib",
         "prelude//toolchains/android/third-party:protobuf",
         "prelude//toolchains/android/third-party:protobuf-util",
-        ":string_list_maps",
     ],
 )

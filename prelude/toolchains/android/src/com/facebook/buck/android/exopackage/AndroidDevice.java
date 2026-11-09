@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.jetbrains.annotations.Nullable;
 
 @Nullsafe(Nullsafe.Mode.LOCAL)
@@ -56,12 +57,11 @@ public interface AndroidDevice {
   /**
    * Install an APK on the device with optional user targeting, then confirm it actually landed.
    *
-   * <p>After installing, the on-device apk is compared to {@code apk} by signature manifest digest
-   * (see {@link #compareInstalledApk}); if the package is missing or the on-device apk is stale
-   * (which adb can report as success, notably under {@code --fastdeploy}, where the real failure
-   * only reaches logcat), the install is retried without {@code --fastdeploy}. The call fails if
-   * the apk still does not match. Staged installs are not verified, since they are not applied
-   * until reboot.
+   * <p>After installing, the on-device apk is read back and compared to {@code apk}; if the package
+   * is missing or the on-device apk is stale (which adb can report as success, notably under {@code
+   * --fastdeploy}, where the real failure only reaches logcat), the install is retried without
+   * {@code --fastdeploy}. The call fails if the apk still does not match. Staged installs are not
+   * verified, since they are not applied until reboot.
    *
    * @param apk The APK file to install
    * @param installViaSd Whether to install via SD card
@@ -85,45 +85,6 @@ public interface AndroidDevice {
       @Nullable String userId,
       boolean allowFastDeploy,
       String packageName);
-
-  /**
-   * Same as the 8-argument overload; with {@code forceQueryable}, also requests visibility to all
-   * packages on API 30+ and, for non-staged installs, verifies the package is queryable afterwards.
-   * Implementations that do not support it throw {@link UnsupportedOperationException} when {@code
-   * forceQueryable} is true.
-   */
-  default boolean installApkOnDevice(
-      File apk,
-      boolean installViaSd,
-      boolean quiet,
-      boolean verifyTempWritable,
-      boolean stagedInstallMode,
-      @Nullable String userId,
-      boolean allowFastDeploy,
-      String packageName,
-      boolean forceQueryable) {
-    if (forceQueryable) {
-      throw new UnsupportedOperationException(
-          "This device does not support force-queryable installs");
-    }
-    return installApkOnDevice(
-        apk,
-        installViaSd,
-        quiet,
-        verifyTempWritable,
-        stagedInstallMode,
-        userId,
-        allowFastDeploy,
-        packageName);
-  }
-
-  /**
-   * Returns whether package visibility permits all apps to discover this installed package. Unknown
-   * implementations conservatively require installation.
-   */
-  default boolean isPackageQueryable(String packageName) throws Exception {
-    return false;
-  }
 
   default boolean installApexOnDevice(File apex, boolean quiet) {
     return installApexOnDevice(apex, quiet, true);
@@ -150,23 +111,13 @@ public interface AndroidDevice {
 
   void stopPackage(String packageName) throws Exception;
 
+  Optional<PackageInfo> getPackageInfo(String packageName) throws Exception;
+
   void uninstallPackage(String packageName) throws Exception;
 
+  String getApkManifestDigest(String packagePath) throws Exception;
+
   String getContentHash(String path) throws Exception;
-
-  /** How the apk installed for a package compares with a local apk. */
-  enum InstalledApk {
-    ABSENT,
-    SAME,
-    DIFFERENT
-  }
-
-  /**
-   * Compares the apk installed for {@code packageName} with {@code apk} by the apks' signature
-   * manifest digests, falling back to MD5 of the whole apk whenever either digest cannot be read.
-   * Throws {@link AdbCommandFailedException} if the installed apk cannot be read.
-   */
-  InstalledApk compareInstalledApk(String packageName, File apk) throws Exception;
 
   ImmutableSortedSet<Path> listDirRecursive(Path dirPath) throws Exception;
 
@@ -178,16 +129,8 @@ public interface AndroidDevice {
    */
   void rmStaleFiles(String packageName) throws Exception;
 
-  /**
-   * Pushes {@code installPaths}, a map of device destination to local source.
-   *
-   * <p>Called concurrently for the same package: an install pushes its payload as several shards at
-   * once. Whatever an implementation stages under has to be unique per call, or concurrent shards
-   * overwrite each other on the way in.
-   *
-   * @param packageName the app these files belong to. Scopes whatever scratch the device needs, so
-   *     that installs of different apps cannot disturb each other's transfers.
-   */
+  AutoCloseable createForward() throws Exception;
+
   void installFiles(String filesType, Map<Path, Path> installPaths, String packageName)
       throws Exception;
 
@@ -215,10 +158,13 @@ public interface AndroidDevice {
   boolean uninstallApkFromDevice(String packageName, boolean keepData) throws Exception;
 
   /**
-   * Size, used and available space on the data partition, suffixed for display (e.g. {@code 17G}),
-   * or {@code "_"} for each if it cannot be read.
+   * Size, used and available space on the data partition, or {@code "_"} for each if it cannot be
+   * read.
+   *
+   * @param humanReadable values suffixed for display, e.g. {@code 17G}. Otherwise they are plain
+   *     counts of 1K blocks, which is what arithmetic wants.
    */
-  default List<String> getDiskSpace() {
+  default List<String> getDiskSpace(boolean humanReadable) {
     return Arrays.asList("_", "_", "_");
   }
 

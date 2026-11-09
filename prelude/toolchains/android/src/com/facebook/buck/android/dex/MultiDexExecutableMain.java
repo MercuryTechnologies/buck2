@@ -117,10 +117,6 @@ public class MultiDexExecutableMain {
   @Option(name = "--pre-dexed-inputs")
   private boolean preDexedInputs = false;
 
-  /** The jars of the desugared library, when the app uses core library desugaring. */
-  @Option(name = "--desugared-lib")
-  private List<String> desugaredLibraryJars = new ArrayList<>();
-
   public static void main(String[] args) throws IOException {
     MultiDexExecutableMain main = new MultiDexExecutableMain();
     CmdLineParser parser = new CmdLineParser(main);
@@ -162,16 +158,18 @@ public class MultiDexExecutableMain {
   private void run() throws IOException {
     Optional<Integer> minSdkVersion =
         Optional.ofNullable(minSdkVersionString).map(Integer::parseInt);
-    Optional<String> desugaredLibraryConfiguration =
-        DesugaredLibrary.readConfiguration(
-            desugaredLibraryJars.stream().map(Paths::get).collect(ImmutableList.toImmutableList()));
-    Path d8OutputDir = Files.createTempDirectory(getScratchPath(), "d8_output_dir");
-    Path canaryClassDirectory = Files.createTempDirectory(getScratchPath(), "canary_classes");
-    ImmutableList<Path> filesToDex = readInputPaths(Paths.get(filesToDexList));
+    Path d8OutputDir = Files.createTempDirectory("d8_output_dir");
+    Path canaryClassDirectory = Files.createTempDirectory("canary_classes");
+    ImmutableList<Path> filesToDex =
+        Files.readAllLines(Paths.get(filesToDexList)).stream()
+            .map(Paths::get)
+            .collect(ImmutableList.toImmutableList());
     ImmutableSet<Path> classpathFiles =
         classpathFilesList == null
             ? ImmutableSet.of()
-            : ImmutableSet.copyOf(readInputPaths(classpathFilesList));
+            : Files.readAllLines(classpathFilesList).stream()
+                .map(Paths::get)
+                .collect(ImmutableSet.toImmutableSet());
     ImmutableSet<Path> classpath =
         ImmutableSet.copyOf(Sets.difference(classpathFiles, ImmutableSet.copyOf(filesToDex)));
 
@@ -184,8 +182,7 @@ public class MultiDexExecutableMain {
           !deliberatelySculptingPrimaryDex,
           "Pre-dexed native multidex inputs do not support primary dex sculpting");
     }
-    Path primaryDexClassNamesPath =
-        Files.createTempFile(getScratchPath(), "primary_dex_class_names", "txt");
+    Path primaryDexClassNamesPath = Files.createTempFile("primary_dex_class_names", "txt");
     Path bootstrapDexOutputDir = null;
     if (bootstrapDexOutputDirString != null) {
       bootstrapDexOutputDir = Paths.get(bootstrapDexOutputDirString);
@@ -212,23 +209,19 @@ public class MultiDexExecutableMain {
         Preconditions.checkState(primaryDexFilesToDexList != null);
         Preconditions.checkState(primaryDexPatternsPathString == null);
         ImmutableList<Path> primaryDexFilesToDex =
-            readInputPaths(Paths.get(primaryDexFilesToDexList));
+            Files.readAllLines(Paths.get(primaryDexFilesToDexList)).stream()
+                .map(Paths::get)
+                .collect(ImmutableList.toImmutableList());
         Predicate<String> matchesAllFiles = f -> true;
         PrimaryDexClassNamesHolder primaryDexClassNamesHolder =
             getPrimaryDexClassNames(primaryDexFilesToDex, matchesAllFiles, deobfuscateFunction);
-        ImmutableSet<Path> primaryDexClasspath =
-            ImmutableSet.copyOf(
-                Sets.difference(
-                    ImmutableSet.<Path>builder().addAll(filesToDex).addAll(classpath).build(),
-                    ImmutableSet.copyOf(primaryDexFilesToDex)));
-        classpath =
-            ImmutableSet.<Path>builder().addAll(primaryDexFilesToDex).addAll(classpath).build();
+        Preconditions.checkState(classpath.isEmpty());
+        classpath = ImmutableSet.copyOf(primaryDexFilesToDex);
         if (enableBootstrapDexes) {
           Preconditions.checkNotNull(
               bootstrapDexOutputDir,
               "Need to supply --bootstrap-dex-output-dir with --enable-bootstrap-dexes");
-          Path d8OutputDirInitial =
-              Files.createTempDirectory(getScratchPath(), "d8_output_dir_bootstrap");
+          Path d8OutputDirInitial = Files.createTempDirectory("d8_output_dir_bootstrap");
           // Similar as the below minimizePrimaryDex case, but generate potentially many dex files
           // for the base.apk file using the split up primary pattern matching jars (output path to
           // d8 is a dir instead of single file as above). However many .dex files created beyond
@@ -243,10 +236,9 @@ public class MultiDexExecutableMain {
                 noOptimize ? EnumSet.of(D8Options.NO_OPTIMIZE) : EnumSet.noneOf(D8Options.class),
                 Optional.of(hackMainDexListForBootstrapRun),
                 Paths.get(androidJar),
-                primaryDexClasspath,
+                filesToDex,
                 minSdkVersion,
-                D8_THREAD_COUNT,
-                desugaredLibraryConfiguration);
+                D8_THREAD_COUNT);
           } catch (CompilationFailedException e) {
             throw new IOException(e);
           }
@@ -277,20 +269,14 @@ public class MultiDexExecutableMain {
                 new D8Utils.D8DiagnosticsHandler(),
                 Paths.get(primaryDexString),
                 primaryDexFilesToDex,
-                getMinimizedPrimaryDexD8Options(noOptimize),
+                noOptimize ? EnumSet.of(D8Options.NO_OPTIMIZE) : EnumSet.noneOf(D8Options.class),
                 Optional.empty(),
                 Paths.get(androidJar),
-                primaryDexClasspath,
+                filesToDex,
                 minSdkVersion,
-                D8_THREAD_COUNT,
-                desugaredLibraryConfiguration);
+                D8_THREAD_COUNT);
           } catch (CompilationFailedException e) {
             throw new IOException(e);
-          } catch (D8Utils.MultipleDexOutputException e) {
-            throw new IllegalStateException(
-                "The classes matching primary_dex_patterns do not fit in one primary dex."
-                    + " Remove classes from primary_dex_patterns until they fit.",
-                e);
           }
           moduleDexFilesEmitted = 1;
         }
@@ -348,8 +334,7 @@ public class MultiDexExecutableMain {
               Paths.get(androidJar),
               classpath,
               minSdkVersion,
-              D8_THREAD_COUNT,
-              desugaredLibraryConfiguration);
+              D8_THREAD_COUNT);
     } catch (CompilationFailedException e) {
       throw new IOException(e);
     }
@@ -400,44 +385,6 @@ public class MultiDexExecutableMain {
         d8OutputDir, moduleDexFilesEmitted, canariesCreated, minSdkVersion);
   }
 
-  private static Path getScratchPath() {
-    String scratchPath = System.getenv("BUCK_SCRATCH_PATH");
-    if (scratchPath == null || scratchPath.isEmpty()) {
-      throw new IllegalStateException(
-          "BUCK_SCRATCH_PATH environment variable must be set and non-empty");
-    }
-    return Paths.get(scratchPath);
-  }
-
-  /**
-   * Returns the D8 options for dexing the minimized primary dex. The primary dex is one file, so
-   * these make D8 fail when the classes do not fit in it, rather than drop the classes that would
-   * spill into a second dex.
-   */
-  static Set<D8Options> getMinimizedPrimaryDexD8Options(boolean noOptimize) {
-    Set<D8Options> options = EnumSet.of(D8Options.FAIL_ON_MULTIPLE_DEX);
-    if (noOptimize) {
-      options.add(D8Options.NO_OPTIMIZE);
-    }
-    return options;
-  }
-
-  static ImmutableList<Path> readInputPaths(Path inputList) throws IOException {
-    ImmutableList.Builder<Path> inputs = ImmutableList.builder();
-    for (String line : Files.readAllLines(inputList)) {
-      Path path = Paths.get(line);
-      String name = path.getFileName().toString();
-      // JarSplitter emits an empty, comment-free ZIP for the unused side of a split. Avoid
-      // passing these to D8: its classpath lookup scans every provider for each requested class.
-      // A valid ZIP this small has no entries, so use its size without opening it.
-      if ((name.endsWith(".jar") || name.endsWith(".zip")) && Files.size(path) == ZipFile.ENDHDR) {
-        continue;
-      }
-      inputs.add(path);
-    }
-    return inputs.build();
-  }
-
   private static ImmutableList<String> getDeobfuscatedClassNames(
       Set<String> descriptors, Function<String, String> deobfuscateFunction) {
     Preconditions.checkState(
@@ -480,7 +427,7 @@ public class MultiDexExecutableMain {
       throws IOException {
     Path secondaryDexesWithCanaries = Paths.get(secondaryDexOutputDirString);
     Files.createDirectories(secondaryDexesWithCanaries);
-    Path canaryClassDirectory = Files.createTempDirectory(getScratchPath(), "canary_classes");
+    Path canaryClassDirectory = Files.createTempDirectory("canary_classes");
     // Check if a previous step has already consumed the classes.dex file from this output dir. If
     // so, count beyond it.
     long secondaryDexCount;
@@ -550,8 +497,7 @@ public class MultiDexExecutableMain {
           Optional.empty(),
           Paths.get(androidJar),
           ImmutableList.of(),
-          minSdkVersion,
-          Optional.empty());
+          minSdkVersion);
     } catch (CompilationFailedException e) {
       throw new IOException(e);
     }
@@ -690,8 +636,7 @@ public class MultiDexExecutableMain {
    */
   Path synthesizePrimaryDexClassNamesFileForDexes(ImmutableList<Path> filesToDex, String desc)
       throws IOException {
-    Path primaryDexClassNamesPath =
-        Files.createTempFile(getScratchPath(), "primary_dex_class_names_" + desc, "txt");
+    Path primaryDexClassNamesPath = Files.createTempFile("primary_dex_class_names_" + desc, "txt");
     String className = extractFirstClassNameFromInputs(filesToDex);
     Files.write(primaryDexClassNamesPath, ImmutableList.of(className));
     return primaryDexClassNamesPath;

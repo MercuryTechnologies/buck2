@@ -10,14 +10,11 @@
 
 package com.facebook.buck.core.filesystems;
 
-import com.facebook.infer.annotation.Nullsafe;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Comparator;
-import org.jspecify.annotations.Nullable;
 
 /** Relative path. */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public interface RelPath extends PathWrapper {
 
   /**
@@ -47,7 +44,7 @@ public interface RelPath extends PathWrapper {
     return of(getPath().normalize());
   }
 
-  default @Nullable RelPath getParent() {
+  default RelPath getParent() {
     Path parent = getPath().getParent();
     return parent != null ? RelPath.of(parent) : null;
   }

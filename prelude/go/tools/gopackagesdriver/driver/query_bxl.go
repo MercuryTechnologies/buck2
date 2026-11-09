@@ -27,14 +27,11 @@ import (
 // Ideally we should not do this, but it's the only way to support cgo in gopls
 const LoadModeTypecheckCgo = packages.LoadMode(4096)
 
+const cgoGoTypesFileName = "_cgo_gotypes.go"
+const cgoGenFileNameExt = ".cgo1.go"
+
 // queryBXL is a wrapper around query that will use BXL to resolve the targets
-func queryBXL(
-	ctx context.Context,
-	req *packages.DriverRequest,
-	bucker Bucker,
-	patterns []string,
-	files []string,
-) (*packages.DriverResponse, error) {
+func queryBXL(ctx context.Context, req *packages.DriverRequest, bucker Bucker, platform Platform, patterns []string, files []string) (*packages.DriverResponse, error) {
 	if len(patterns) == 0 && len(files) == 0 {
 		return &packages.DriverResponse{}, nil
 	}
@@ -83,6 +80,15 @@ func queryBXL(
 		return nil, err
 	}
 
+	// Fix CGO paths in compiled Go files
+	for _, pkg := range response.Packages {
+		for _, file := range pkg.CompiledGoFiles {
+			if strings.HasSuffix(file, cgoGoTypesFileName) || strings.HasSuffix(file, cgoGenFileNameExt) {
+				_ = fixRePath(platform, file)
+			}
+		}
+	}
+
 	return &response, nil
 }
 
@@ -102,16 +108,15 @@ func buildBXLArgs(req *packages.DriverRequest, patterns []string, files []string
 	if req.Mode&packages.NeedName != 0 {
 		bxlArgs = append(bxlArgs, "--need_name", "true")
 	}
-	// we have to implicitly add some flags if syntax/types requested
+	// we have to implicitely add some flags if syntax/types requested
 	// same as `go list` driver does
 	// todo: add packages.NeedTypesSizes to the query as well, when we fix slow builds
 	// as gopls requires it, but it can't wait very long
 	needTypes := packages.NeedTypes | packages.NeedTypesInfo
-	needCompiledGoFiles := packages.NeedCompiledGoFiles | packages.NeedSyntax | needTypes
-	if req.Mode&(packages.NeedFiles|needCompiledGoFiles) != 0 {
+	if req.Mode&(packages.NeedFiles|packages.NeedSyntax|needTypes) != 0 {
 		bxlArgs = append(bxlArgs, "--need_files", "true")
 	}
-	if req.Mode&needCompiledGoFiles != 0 {
+	if req.Mode&(packages.NeedCompiledGoFiles|packages.NeedSyntax|needTypes) != 0 {
 		bxlArgs = append(bxlArgs, "--need_compiled_go_files", "true")
 	}
 	if req.Mode&(packages.NeedImports|needTypes) != 0 {

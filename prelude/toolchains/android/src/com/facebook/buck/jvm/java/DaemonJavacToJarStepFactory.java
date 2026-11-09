@@ -16,16 +16,14 @@ import com.facebook.buck.core.util.log.Logger;
 import com.facebook.buck.jvm.core.BuildTargetValue;
 import com.facebook.buck.jvm.java.abi.AbiGenerationModeUtils;
 import com.facebook.buck.step.isolatedsteps.IsolatedStep;
-import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
-import org.jspecify.annotations.Nullable;
+import javax.annotation.Nullable;
 
 /**
  * Java implementation of compile to jar steps factory that doesn't depend on an internal build
  * graph datastructures, intended to be used from the Daemon worker.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class DaemonJavacToJarStepFactory extends BaseJavacToJarStepFactory {
 
   private static final Logger LOG = Logger.get(DaemonJavacToJarStepFactory.class);
@@ -57,7 +55,7 @@ public class DaemonJavacToJarStepFactory extends BaseJavacToJarStepFactory {
     // (3) Tha compile API must be JSR 199.
     boolean isSpoolingToJarEnabled =
         AbiGenerationModeUtils.isNotClassAbi(compilerParameters.getAbiGenerationMode())
-            || resolvedJavac instanceof JdkProvidedInMemoryJavac;
+            || resolvedJavac instanceof Jsr199Javac.ResolvedJsr199Javac;
 
     if (isSpoolingToJarEnabled) {
       steps.add(
@@ -68,8 +66,6 @@ public class DaemonJavacToJarStepFactory extends BaseJavacToJarStepFactory {
               buckOut,
               compilerOutputPathsValue,
               compilerParameters,
-              // javac writes libraryJarParameters here, so it must run even with nothing to compile
-              /* skipIfNoCompilationUnits */ false,
               abiJarParameters,
               libraryJarParameters,
               false));

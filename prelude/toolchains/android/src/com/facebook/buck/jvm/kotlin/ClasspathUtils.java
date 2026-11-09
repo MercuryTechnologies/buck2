@@ -18,7 +18,6 @@ import com.facebook.buck.jvm.java.CompilerParameters;
 import com.facebook.buck.step.isolatedsteps.IsolatedStep;
 import com.facebook.buck.step.isolatedsteps.common.CopyIsolatedStep;
 import com.facebook.buck.step.isolatedsteps.common.MakeCleanDirectoryIsolatedStep;
-import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSortedSet;
@@ -26,9 +25,7 @@ import com.google.common.collect.Ordering;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class ClasspathUtils {
   private final AbsPath buildCellRootPath;
   private final ImmutableSortedSet<AbsPath> resolvedFriendPaths;
@@ -63,7 +60,8 @@ public class ClasspathUtils {
             .map(AbsPath::toString)
             .collect(ImmutableSortedSet.toImmutableSortedSet(Ordering.natural()));
 
-    return "-Xfriend-paths=" + String.join(",", absoluteFriendPaths);
+    return "-Xfriend-paths="
+        + absoluteFriendPaths.stream().reduce("", (path1, path2) -> path1 + "," + path2);
   }
 
   private ImmutableSortedSet<AbsPath> getFriendAbsPaths(ImmutableList.Builder<IsolatedStep> steps) {
@@ -75,7 +73,8 @@ public class ClasspathUtils {
     RelPath friendPathScratchDir =
         buildTargetValueExtraParams.getScratchPath("__%s_friend_path_jars__");
     friendPathScratchDir =
-        Objects.requireNonNull(friendPathScratchDir.getParent())
+        friendPathScratchDir
+            .getParent()
             .resolveRel(friendPathScratchDir.getFileName().toString().replace(",", "__"));
 
     for (AbsPath friendPath : resolvedFriendPaths) {

@@ -10,11 +10,14 @@
 
 package com.facebook.buck.util;
 
-import com.facebook.infer.annotation.Nullsafe;
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.StdSerializer;
+import java.io.IOException;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public final class MoreSuppliers {
   private MoreSuppliers() {}
 
@@ -31,6 +34,7 @@ public final class MoreSuppliers {
     return (delegate instanceof MemoizingSupplier) ? delegate : new MemoizingSupplier<T>(delegate);
   }
 
+  @JsonSerialize(using = MemoizingSupplierSerializer.class)
   private static class MemoizingSupplier<T> extends Memoizer<T> implements Supplier<T> {
     private final Supplier<T> delegate;
 
@@ -41,6 +45,28 @@ public final class MoreSuppliers {
     @Override
     public T get() {
       return get(delegate);
+    }
+  }
+
+  /**
+   * Custom serializer for Jackson because buck deserializer creates {@link
+   * com.google.common.base.Suppliers}.NonSerializableMemoizingSupplier from MemoizingSupplier and
+   * it's useful in tests to have both serialized into the same thing with Jackson.
+   */
+  static class MemoizingSupplierSerializer<T> extends StdSerializer<MemoizingSupplier<T>> {
+
+    @SuppressWarnings("unchecked")
+    public MemoizingSupplierSerializer() {
+      super((Class<MemoizingSupplier<T>>) (Class<?>) MemoizingSupplier.class);
+    }
+
+    @Override
+    public void serialize(
+        MemoizingSupplier<T> value, JsonGenerator gen, SerializerProvider provider)
+        throws IOException {
+      gen.writeStartObject();
+      gen.writeObjectField("instance", value.get());
+      gen.writeEndObject();
     }
   }
 }

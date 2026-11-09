@@ -10,11 +10,9 @@
 
 package com.facebook.buck.core.filesystems;
 
-import com.facebook.infer.annotation.Nullsafe;
 import java.nio.file.Path;
 
 /** Implementation of {@link com.facebook.buck.core.filesystems.AbsPath} */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 class AbsPathImpl extends PathWrapperImpl implements AbsPath {
   public AbsPathImpl(Path path) {
     super(path);

@@ -135,13 +135,12 @@ def _cxx_toolchain_from_cxx_tools_info(ctx: AnalysisContext, cxx_tools_info: Cxx
     if hasattr(ctx.attrs, "supports_two_phase_compilation"):
         supports_two_phase_compilation = ctx.attrs.supports_two_phase_compilation
 
-    if cxx_tools_info.compiler_type in ("clang", "gcc"):
-        cpp_dep_tracking_mode = DepTrackingMode("makefile")
-    elif cxx_tools_info.compiler_type == "clang_windows":
+    if cxx_tools_info.compiler_type == "clang" or cxx_tools_info.compiler_type == "clang_cl" or cxx_tools_info.compiler_type == "clang_windows":
         cpp_dep_tracking_mode = DepTrackingMode("show_headers")
-    elif cxx_tools_info.compiler_type == "windows" or cxx_tools_info.compiler_type == "clang_cl":
-        # clang-cl ignores `-H`, but supports `/showIncludes`.
+    elif cxx_tools_info.compiler_type == "windows":
         cpp_dep_tracking_mode = DepTrackingMode("show_includes")
+    elif cxx_tools_info.compiler_type == "gcc":
+        cpp_dep_tracking_mode = DepTrackingMode("makefile")
     else:
         cpp_dep_tracking_mode = DepTrackingMode("none")
 
@@ -182,12 +181,13 @@ def _cxx_toolchain_from_cxx_tools_info(ctx: AnalysisContext, cxx_tools_info: Cxx
             ),
             bolt_enabled = False,
             binary_utilities_info = BinaryUtilitiesInfo(
-                nm = _binary_utility(ctx, "nm"),
-                objcopy = _binary_utility(ctx, "objcopy"),
-                objdump = _binary_utility(ctx, "objdump"),
-                ranlib = _binary_utility(ctx, "ranlib"),
-                strip = _binary_utility(ctx, "strip"),
+                nm = RunInfo(args = ["nm"]),
+                objcopy = RunInfo(args = ["objcopy"]),
+                objdump = RunInfo(args = ["objdump"]),
+                ranlib = RunInfo(args = ["ranlib"]),
+                strip = RunInfo(args = ["strip"]),
                 dwp = None,
+                bolt_msdk = None,
             ),
             cxx_compiler_info = CxxCompilerInfo(
                 compiler = _run_info(cxx_tools_info.cxx_compiler),
@@ -235,9 +235,6 @@ def _cxx_toolchain_from_cxx_tools_info(ctx: AnalysisContext, cxx_tools_info: Cxx
         CxxPlatformInfo(name = target_name),
     ]
 
-def _binary_utility(ctx: AnalysisContext, name: str) -> RunInfo:
-    return RunInfo(args = [getattr(ctx.attrs, name, None) or name])
-
 def _run_info(args):
     return None if args == None else RunInfo(args = [args])
 
@@ -247,7 +244,7 @@ system_cxx_toolchain = rule(
         "archiver": attrs.option(attrs.string(), default = None),
         "c_flags": attrs.list(attrs.arg(), default = []),
         "compiler": attrs.option(attrs.string(), default = None),
-        "compiler_type": attrs.option(attrs.string(), default = None),  # One of the supported C++ compiler types.
+        "compiler_type": attrs.option(attrs.string(), default = None),  # one of CxxToolProviderType
         "cpp_dep_tracking_mode": attrs.string(default = "makefile"),
         "cvtres_compiler": attrs.option(attrs.string(), default = None),
         "cvtres_flags": attrs.list(attrs.arg(), default = []),
@@ -258,14 +255,9 @@ system_cxx_toolchain = rule(
         "link_ordering": attrs.option(attrs.enum(LinkOrdering.values()), default = None),
         "link_style": attrs.string(default = "shared"),
         "linker": attrs.option(attrs.string(), default = None),
-        "nm": attrs.option(attrs.string(), default = None),
-        "objcopy": attrs.option(attrs.string(), default = None),
-        "objdump": attrs.option(attrs.string(), default = None),
         "post_link_flags": attrs.list(attrs.arg(), default = []),
-        "ranlib": attrs.option(attrs.string(), default = None),
         "rc_compiler": attrs.option(attrs.string(), default = None),
         "rc_flags": attrs.list(attrs.arg(), default = []),
-        "strip": attrs.option(attrs.string(), default = None),
         "supports_content_based_paths": attrs.bool(default = False),
         "_cxx_tools_info": attrs.exec_dep(
             providers = [CxxToolsInfo],

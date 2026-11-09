@@ -10,18 +10,16 @@
 
 package com.facebook.buck.core.filesystems;
 
-import com.facebook.infer.annotation.Nullsafe;
 import java.nio.file.FileSystem;
 import java.nio.file.Path;
-import org.jspecify.annotations.Nullable;
+import java.util.Objects;
 
 /** {@link java.nio.file.Path} wrapper object, either absolute or relative. */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public interface PathWrapper {
   Path getPath();
 
   @Override
-  boolean equals(@Nullable Object that);
+  boolean equals(Object that);
 
   /**
    * This overload should not be used.
@@ -37,6 +35,9 @@ public interface PathWrapper {
    */
   @Deprecated
   default boolean equals(Path that) {
+    // mark parameter used for PMD
+    Objects.hashCode(that);
+
     throw new AssertionError();
   }
 

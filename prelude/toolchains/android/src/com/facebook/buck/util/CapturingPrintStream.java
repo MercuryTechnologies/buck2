@@ -10,13 +10,11 @@
 
 package com.facebook.buck.util;
 
-import com.facebook.infer.annotation.Nullsafe;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.Charset;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class CapturingPrintStream extends PrintStream {
 
   private final ByteArrayOutputStream byteArrayOutputStream;
@@ -28,12 +26,6 @@ public class CapturingPrintStream extends PrintStream {
   private CapturingPrintStream(ByteArrayOutputStream byteArrayOutputStream) {
     super(byteArrayOutputStream);
     this.byteArrayOutputStream = byteArrayOutputStream;
-  }
-
-  /** Discards what was captured so far. */
-  public void reset() {
-    flush();
-    byteArrayOutputStream.reset();
   }
 
   public String getContentsAsString(Charset charset) {

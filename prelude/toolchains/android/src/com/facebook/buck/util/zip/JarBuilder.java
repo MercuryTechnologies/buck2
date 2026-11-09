@@ -16,7 +16,6 @@ import static com.facebook.buck.util.zip.ZipOutputStreams.newJarOutputStream;
 import static java.util.Comparator.comparing;
 
 import com.facebook.buck.core.filesystems.AbsPath;
-import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 import com.google.common.io.ByteStreams;
@@ -46,9 +45,8 @@ import java.util.jar.Manifest;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
-import org.jspecify.annotations.Nullable;
+import javax.annotation.Nullable;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class JarBuilder {
 
   private static final Predicate<? super CustomZipEntry> NO_FILTER = entry -> false;
@@ -80,7 +78,7 @@ public class JarBuilder {
               try {
                 props.load(new StringReader(file));
                 for (String propName : props.stringPropertyNames()) {
-                  String values = Objects.requireNonNull(props.getProperty(propName));
+                  String values = props.getProperty(propName);
                   String mergedValues = mergedProps.getProperty(propName);
                   mergedProps.setProperty(
                       propName, mergedValues == null ? values : mergedValues + "," + values);
@@ -150,7 +148,7 @@ public class JarBuilder {
   @Nullable private String mainClass;
   private boolean shouldMergeManifests;
   private boolean shouldHashEntries;
-  @Nullable private Path appendJar;
+  private Path appendJar;
   private Predicate<? super CustomZipEntry> removeEntryPredicate = NO_FILTER;
   private List<Path> manifestFiles = List.of();
   private final List<JarEntryContainer> sourceContainers = new ArrayList<>();
@@ -159,7 +157,6 @@ public class JarBuilder {
   private final Map<String, Set<String>> mergeableResources = new HashMap<>();
   private final List<JarEntrySupplier> additionalEntries = new ArrayList<>();
 
-  @Nullable
   protected Path getAppendJar() {
     return appendJar;
   }
@@ -228,7 +225,7 @@ public class JarBuilder {
     return this;
   }
 
-  public JarBuilder setMainClass(@Nullable String mainClass) {
+  public JarBuilder setMainClass(String mainClass) {
     this.mainClass = mainClass;
     return this;
   }
@@ -311,8 +308,8 @@ public class JarBuilder {
     closeSourceContainers(overrideSourceContainers);
   }
 
-  protected CustomJarOutputStream getJarOutputStream(
-      @Nullable final Path appendJar, final Path outputFile) throws IOException {
+  protected CustomJarOutputStream getJarOutputStream(final Path appendJar, final Path outputFile)
+      throws IOException {
     if (appendJar != null) {
       return appendJarOutputStream(appendJar, outputFile);
     }
@@ -350,7 +347,7 @@ public class JarBuilder {
     for (String entryName : mergeableResources.keySet()) {
       CustomZipEntry entry = new CustomZipEntry(entryName);
       jar.putNextEntry(entry);
-      Set<String> files = Objects.requireNonNull(mergeableResources.get(entryName));
+      Set<String> files = mergeableResources.get(entryName);
       jar.write(MergeableResource.fromFileName(entryName).merge(files));
       jar.closeEntry();
     }
@@ -461,16 +458,6 @@ public class JarBuilder {
     }
 
     if (!entrySupplier.isReadOnly()) {
-      JarEntrySupplier.@Nullable DeflatedData deflatedData =
-          shouldHashEntries ? null : entrySupplier.openDeflatedData();
-      if (deflatedData != null) {
-        entry.setRawCopy(true);
-        entry.setCompressedSize(deflatedData.getCompressedSize());
-        jar.putNextEntry(entry);
-        deflatedData.writeTo(jar);
-        jar.closeEntry();
-        return;
-      }
       jar.putNextEntry(entry);
       try (InputStream entryInputStream = entrySupplier.getInputStreamSupplier().get()) {
         if (entryInputStream != null) {

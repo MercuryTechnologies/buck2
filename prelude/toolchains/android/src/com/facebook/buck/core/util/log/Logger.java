@@ -32,12 +32,11 @@ import static java.util.logging.Level.SEVERE;
 import static java.util.logging.Level.WARNING;
 
 import com.facebook.buck.core.util.log.appendablelogrecord.AppendableLogRecord;
-import com.facebook.infer.annotation.Nullsafe;
 import java.util.logging.Handler;
 import java.util.logging.Level;
-import org.jspecify.annotations.Nullable;
+import javax.annotation.Nullable;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
+@SuppressWarnings("PMD")
 public class Logger {
   private final java.util.logging.Logger logger;
 
@@ -364,7 +363,6 @@ public class Logger {
     return logger.isLoggable(FINE);
   }
 
-  @Nullable
   public Level getLevel() {
     return logger.getLevel();
   }

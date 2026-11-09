@@ -11,14 +11,13 @@
 package com.facebook.buck.android;
 
 import com.facebook.infer.annotation.Nullsafe;
-import org.jspecify.annotations.Nullable;
 
 @Nullsafe(Nullsafe.Mode.LOCAL)
 public class AdbOptions {
 
   public static final String MULTI_INSTALL_MODE_SHORT_ARG = "-x";
 
-  private @Nullable String adbExecutablePath;
+  private String adbExecutablePath;
   private int adbThreadCount;
   private int adbServerPort;
   private boolean multiInstallMode;
@@ -27,10 +26,9 @@ public class AdbOptions {
   private boolean apexMode;
   private String restartMode;
   private boolean waitForDeviceReady;
-  private final boolean forceQueryable;
 
   public AdbOptions(
-      @Nullable String adbExecutablePath,
+      String adbExecutablePath,
       int adbThreadCount,
       int adbServerPort,
       boolean multiInstallMode,
@@ -39,31 +37,6 @@ public class AdbOptions {
       boolean apexMode,
       String restartMode,
       boolean waitForDeviceReady) {
-    this(
-        adbExecutablePath,
-        adbThreadCount,
-        adbServerPort,
-        multiInstallMode,
-        stagedInstallMode,
-        ignoreMissingDevice,
-        apexMode,
-        restartMode,
-        waitForDeviceReady,
-        false);
-  }
-
-  public AdbOptions(
-      @Nullable String adbExecutablePath,
-      int adbThreadCount,
-      int adbServerPort,
-      boolean multiInstallMode,
-      boolean stagedInstallMode,
-      boolean ignoreMissingDevice,
-      boolean apexMode,
-      String restartMode,
-      boolean waitForDeviceReady,
-      boolean forceQueryable) {
-    this.forceQueryable = forceQueryable;
     this.adbExecutablePath = adbExecutablePath;
     this.adbThreadCount = adbThreadCount;
     this.adbServerPort = adbServerPort;
@@ -75,7 +48,7 @@ public class AdbOptions {
     this.waitForDeviceReady = waitForDeviceReady;
   }
 
-  public @Nullable String getAdbExecutablePath() {
+  public String getAdbExecutablePath() {
     return adbExecutablePath;
   }
 
@@ -111,10 +84,6 @@ public class AdbOptions {
     return waitForDeviceReady;
   }
 
-  public boolean isForceQueryable() {
-    return forceQueryable;
-  }
-
   @Override
   public String toString() {
     return "AdbOptions{"
@@ -136,8 +105,6 @@ public class AdbOptions {
         + restartMode
         + ", waitForDeviceReady="
         + waitForDeviceReady
-        + ", forceQueryable="
-        + forceQueryable
         + '}';
   }
 }

@@ -21,13 +21,16 @@ load("@prelude//android:android_resource.bzl", "aapt2_compile")
 load("@prelude//android:android_toolchain.bzl", "AndroidToolchainInfo")
 load("@prelude//android:r_dot_java.bzl", "generate_r_dot_javas")
 load("@prelude//android:voltron.bzl", "ROOT_MODULE", "get_apk_module_graph_info", "is_root_module")
+load("@prelude//decls:android_rules.bzl", "RType")
 load(
     "@prelude//java:java_providers.bzl",
     "JavaPackagingDep",  # @unused Used as type
 )
+load("@prelude//utils:buckconfig.bzl", "read_bool")
 load("@prelude//utils:expect.bzl", "expect")
 load("@prelude//utils:utils.bzl", "flatten")
-load(":attrs.bzl", "RType")
+
+_optimized_resource_processing = read_bool("android", "optimized_resource_processing", default = False, root_cell = True)
 
 _FilteredResourcesOutput = record(
     resource_infos = list[AndroidResourceInfo],
@@ -119,21 +122,26 @@ def get_android_binary_resources_info(
         exo_resources = ctx.actions.declare_output("exo_resources.apk", has_content_based_path = False)
         exo_resources_hash = ctx.actions.declare_output("exo_resources.apk.hash", has_content_based_path = False)
         ctx.actions.run(
-            cmd_args([
-                android_toolchain.exo_resources_rewriter[RunInfo],
-                "--original-r-dot-txt",
-                aapt2_link_info.r_dot_txt,
-                "--new-r-dot-txt",
-                r_dot_txt.as_output(),
-                "--original-primary-apk-resources",
-                aapt2_link_info.primary_resources_apk,
-                "--new-primary-apk-resources",
-                primary_resources_apk.as_output(),
-                "--exo-resources",
-                exo_resources.as_output(),
-                "--exo-resources-hash",
-                exo_resources_hash.as_output(),
-            ]),
+            cmd_args(
+                [
+                    android_toolchain.exo_resources_rewriter[RunInfo],
+                    "--original-r-dot-txt",
+                    aapt2_link_info.r_dot_txt,
+                    "--new-r-dot-txt",
+                    r_dot_txt.as_output(),
+                    "--original-primary-apk-resources",
+                    aapt2_link_info.primary_resources_apk,
+                    "--new-primary-apk-resources",
+                    primary_resources_apk.as_output(),
+                    "--exo-resources",
+                    exo_resources.as_output(),
+                    "--exo-resources-hash",
+                    exo_resources_hash.as_output(),
+                    "--zipalign-tool",
+                    android_toolchain.zipalign[RunInfo],
+                ]
+                + (["--optimized-processing"] if _optimized_resource_processing else [])
+            ),
             category = "write_exo_resources",
             allow_cache_upload = True,
         )
@@ -162,6 +170,7 @@ def get_android_binary_resources_info(
         [r_dot_txt],
         override_symbols_paths,
         getattr(ctx.attrs, "duplicate_resource_whitelist", None),
+        getattr(ctx.attrs, "resource_union_package", None),
         referenced_resources_lists,
         generate_strings_and_ids_separately = generate_strings_and_ids_separately,
         remove_classes = ["{}.R".format(r_dot_java_package) for r_dot_java_package in r_dot_java_packages_to_exclude],
@@ -197,7 +206,6 @@ def get_android_binary_resources_info(
         primary_resources_apk = primary_resources_apk,
         proguard_config_file = aapt2_link_info.proguard_config_file,
         r_dot_java_infos = r_dot_java_infos,
-        r_dot_txt = r_dot_txt,
         string_source_map = string_source_map,
         voltron_string_source_map = voltron_string_source_map,
         jar_files_that_may_contain_resources = prebuilt_jars,
@@ -232,27 +240,15 @@ def _maybe_filter_resources(ctx: AnalysisContext, resources: list[AndroidResourc
     res_infos_with_no_res = []
     skip_crunch_pngs = getattr(ctx.attrs, "skip_crunch_pngs", None) or False
     is_voltron_language_pack_enabled = getattr(ctx.attrs, "is_voltron_language_pack_enabled", False)
-
-    # Name each res dir by a hash of its owner and its short path, numbered only among the res dirs
-    # that share both, so that adding or removing an unrelated resource does not rename it.
-    # Starlark's hash() of a string is deterministic, and the count keeps names unique even if two
-    # owners' hashes collide.
-    res_to_name = {}
-    name_counts = {}
-    for resource in resources:
+    for i, resource in enumerate(resources):
         if resource.res == None:
             res_infos_with_no_res.append(resource)
         else:
-            key = "{}/{}".format(hash(str(resource.raw_target)) & 0xFFFFFFFF, resource.res.short_path)
-            count = name_counts.get(key, 0)
-            name_counts[key] = count + 1
-            name = "{}_{}".format(key, count)
-            res_to_name[resource.res] = name
-            filtered_res = ctx.actions.declare_output("filtered_res/{}".format(name), dir = True, has_content_based_path = True)
+            filtered_res = ctx.actions.declare_output("filtered_res_{}".format(i), dir = True, has_content_based_path = True)
             res_to_out_res_dir[resource.res] = filtered_res
 
             if is_voltron_language_pack_enabled:
-                filtered_res_for_voltron = ctx.actions.declare_output("filtered_res_for_voltron/{}".format(name), dir = True, has_content_based_path = True)
+                filtered_res_for_voltron = ctx.actions.declare_output("filtered_res_for_voltron_{}".format(i), dir = True, has_content_based_path = True)
                 voltron_res_to_out_res_dir[resource.res] = filtered_res_for_voltron
 
     filter_resources_cmd = cmd_args(android_toolchain.filter_resources[RunInfo])
@@ -343,7 +339,7 @@ def _maybe_filter_resources(ctx: AnalysisContext, resources: list[AndroidResourc
     )
 
     filtered_resource_infos = []
-    for resource in resources:
+    for i, resource in enumerate(resources):
         if resource.res == None:
             continue
 
@@ -353,7 +349,7 @@ def _maybe_filter_resources(ctx: AnalysisContext, resources: list[AndroidResourc
             filtered_res,
             android_toolchain,
             skip_crunch_pngs = skip_crunch_pngs,
-            identifier = "filtered_res/{}".format(res_to_name[resource.res]),
+            identifier = "filtered_res_{}".format(i),
         )
         filtered_resource = AndroidResourceInfo(
             raw_target = resource.raw_target,
@@ -362,9 +358,7 @@ def _maybe_filter_resources(ctx: AnalysisContext, resources: list[AndroidResourc
             manifest_file = resource.manifest_file,
             r_dot_java_package = resource.r_dot_java_package,
             res = filtered_res,
-            source_res = resource.source_res,
             text_symbols = resource.text_symbols,
-            unused_resource_dep_validation_has_non_xml_resources = resource.unused_resource_dep_validation_has_non_xml_resources,
         )
         filtered_resource_infos.append(filtered_resource)
 
@@ -487,7 +481,7 @@ def get_manifest(
             manifest_entries.get("placeholders", {}),
         )
 
-    if should_replace_application_id_placeholders:
+    if android_toolchain.set_application_id_to_specified_package and should_replace_application_id_placeholders:
         android_manifest_with_replaced_application_id = ctx.actions.declare_output("replaced/AndroidManifest.xml", has_content_based_path = False)
         replace_application_id_placeholders_cmd = cmd_args([
             ctx.attrs._android_toolchain[AndroidToolchainInfo].replace_application_id_placeholders[RunInfo],
@@ -495,8 +489,9 @@ def get_manifest(
             android_manifest,
             "--output",
             android_manifest_with_replaced_application_id.as_output(),
-            "--sanity-check-placeholders",
         ])
+        if android_toolchain.should_run_sanity_check_for_placeholders:
+            replace_application_id_placeholders_cmd.add("--sanity-check-placeholders")
 
         ctx.actions.run(replace_application_id_placeholders_cmd, category = "replace_application_id_placeholders", allow_cache_upload = True)
         return android_manifest_with_replaced_application_id
@@ -615,10 +610,8 @@ def _merge_assets(
 
         merge_assets_cmd.add("--binary-type", "aab" if is_bundle_build else "apk")
 
-        # `apk_build` and the bundle builder inflate every compressed entry of this APK and deflate it
-        # again at their own level, so the level used here never reaches the final APK or bundle.
-        if not is_exopackaged_enabled_for_resources:
-            merge_assets_cmd.add("--compression-level", "1")
+        if _optimized_resource_processing:
+            merge_assets_cmd.add("--optimized-processing")
 
         return merge_assets_cmd, merged_assets_output_hash
 

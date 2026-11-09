@@ -10,8 +10,10 @@
 
 package com.facebook.buck.jvm.cd;
 
-import com.facebook.buck.util.json.JsonStringListMaps;
+import com.facebook.buck.util.json.ObjectMappers;
 import com.facebook.infer.annotation.Nullsafe;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.ImmutableSortedSet;
 import java.io.IOException;
@@ -20,9 +22,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
@@ -33,14 +36,28 @@ public class DepFileUtils {
   public static void usedClassesToDepFile(
       List<Path> usedClassesMapPaths,
       Path depFileOutput,
-      Map<Path, Path> jarToJarDirMap,
+      Optional<Path> jarToJarDirMapPath,
       boolean append)
       throws IOException {
+    ImmutableMap<Path, Path> jarToJarDirMap;
+    if (jarToJarDirMapPath.isPresent()) {
+      jarToJarDirMap =
+          Files.readAllLines(jarToJarDirMapPath.get()).stream()
+              // TODO(ianc) fix this, we shouldn't be adding the same jar to the classpath multiple
+              // times
+              .distinct()
+              .map(line -> line.split(" "))
+              .collect(ImmutableMap.toImmutableMap(x -> Paths.get(x[0]), x -> Paths.get(x[1])));
+    } else {
+      jarToJarDirMap = ImmutableMap.of();
+    }
+
     List<Path> allUsedPaths = new ArrayList<>();
     for (Path usedClassesMapPath : usedClassesMapPaths) {
-      Map<Path, List<Path>> usedClassesMap = readPathLists(usedClassesMapPath);
+      ImmutableMap<Path, Set<Path>> usedClassesMap =
+          ObjectMappers.readValue(usedClassesMapPath, new TypeReference<>() {});
 
-      for (Map.Entry<Path, List<Path>> usedClassesEntry : usedClassesMap.entrySet()) {
+      for (Map.Entry<Path, Set<Path>> usedClassesEntry : usedClassesMap.entrySet()) {
         Path usedJarPath = usedClassesEntry.getKey();
         Path usedJarDir = jarToJarDirMap.get(usedJarPath);
         if (usedJarDir == null) {
@@ -71,12 +88,15 @@ public class DepFileUtils {
     Map<Path, List<Path>> usedJarsToClasses = new TreeMap<>();
 
     if (append && Files.exists(usedJarsFileOutput)) {
-      usedJarsToClasses.putAll(readPathLists(usedJarsFileOutput));
+      Map<Path, List<Path>> existingEntries =
+          ObjectMappers.readValue(usedJarsFileOutput, new TypeReference<>() {});
+      usedJarsToClasses.putAll(existingEntries);
     }
 
     // Merge multiple used-classes.json files into a single map of jar to classes
     for (Path usedClassesJsonPath : usedClassesJsonPaths) {
-      Map<Path, List<Path>> usedClassesMap = readPathLists(usedClassesJsonPath);
+      ImmutableMap<Path, Set<Path>> usedClassesMap =
+          ObjectMappers.readValue(usedClassesJsonPath, new TypeReference<>() {});
 
       usedClassesMap.forEach(
           (usedJarPath, classes) -> {
@@ -84,25 +104,13 @@ public class DepFileUtils {
           });
     }
 
-    JsonStringListMaps.write(
-        usedJarsFileOutput,
+    ObjectMappers.WRITER.writeValue(
+        usedJarsFileOutput.toFile(),
         usedJarsToClasses.entrySet().stream()
             .collect(
                 ImmutableSortedMap.toImmutableSortedMap(
                     Comparator.naturalOrder(),
                     Map.Entry::getKey,
                     v -> ImmutableSortedSet.copyOf(v.getValue()))));
-  }
-
-  private static Map<Path, List<Path>> readPathLists(Path file) throws IOException {
-    Map<Path, List<Path>> result = new LinkedHashMap<>();
-    for (Map.Entry<String, List<String>> entry : JsonStringListMaps.read(file).entrySet()) {
-      List<Path> paths = new ArrayList<>();
-      for (String path : entry.getValue()) {
-        paths.add(Paths.get(path));
-      }
-      result.put(Paths.get(entry.getKey()), paths);
-    }
-    return result;
   }
 }

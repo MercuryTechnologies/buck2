@@ -13,7 +13,6 @@ package com.facebook.buck.util.zip;
 import static java.util.Optional.ofNullable;
 
 import com.facebook.buck.core.filesystems.AbsPath;
-import com.facebook.infer.annotation.Nullsafe;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
@@ -22,14 +21,12 @@ import java.util.Collection;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.jspecify.annotations.Nullable;
 
 /**
  * Class designed to create a new JAR file by concatenating the contents of multiple existing JAR
  * files. It extends the JarBuilder class and provides additional functionality for handling merging
  * logic of resource files.
  */
-@Nullsafe(Nullsafe.Mode.LOCAL)
 public class ConcatJarBuilder extends JarBuilder {
 
   private final List<AbsPath> entriesToJar = new LinkedList<>();
@@ -39,8 +36,8 @@ public class ConcatJarBuilder extends JarBuilder {
    * Creates a new JAR file at the specified output path by concatenating the contents of multiple
    * input JAR files.
    */
-  protected CustomJarOutputStream getJarOutputStream(
-      @Nullable final Path appendJar, final Path outputFile) throws IOException {
+  protected CustomJarOutputStream getJarOutputStream(final Path appendJar, final Path outputFile)
+      throws IOException {
 
     final ConcatenateJars concatenateJars =
         new ConcatenateJars().removeEntries(getRemoveEntryPredicate());

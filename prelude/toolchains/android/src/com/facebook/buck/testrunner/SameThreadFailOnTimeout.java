@@ -10,7 +10,6 @@
 
 package com.facebook.buck.testrunner;
 
-import com.facebook.infer.annotation.Nullsafe;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -19,7 +18,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.junit.runners.model.Statement;
 
-@Nullsafe(Nullsafe.Mode.LOCAL)
 class SameThreadFailOnTimeout extends Statement {
   private final ExecutorService executor;
   private final long timeout;
