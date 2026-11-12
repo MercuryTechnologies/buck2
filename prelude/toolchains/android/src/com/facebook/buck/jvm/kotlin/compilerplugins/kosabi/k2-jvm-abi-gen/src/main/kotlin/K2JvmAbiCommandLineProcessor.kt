@@ -58,6 +58,144 @@ class K2JvmAbiCommandLineProcessor : CommandLineProcessor {
         "Enable Compose ABI emulation. Default is false.",
         false,
     )
+
+    val AST_PACKAGE_NAMES_OPTION: CliOption = CliOption(
+        "astPackageNames",
+        "<boolean>",
+        "Read each source file's package from its AST instead of building a PSI stub tree for " +
+            "it. Default is true; false reads it through the stub tree as before.",
+        false,
+    )
+
+    val ABI_VALIDATION_MODE_OPTION: CliOption = CliOption(
+        "abiValidationMode",
+        "off|warn|error",
+        "How to report ABI content that had to be repaired because a dependency was not on " +
+            "the source-only ABI classpath. `warn` reports each repair as a compiler warning, " +
+            "`error` fails the compilation instead of emitting a knowingly-wrong ABI. " +
+            "Default is off: fbsource builds Kotlin with `-Werror`, so `warn` also fails the " +
+            "compile and has to be opted into per target.",
+        false,
+    )
+
+    val SHALLOW_CLASS_USAGE_OPTION: CliOption = CliOption(
+        "shallowClassUsage",
+        "<boolean>",
+        "Record only directly-referenced classes in dep files, recursing into supertypes " +
+            "for the target's own supertype chain only. Default is false.",
+        false,
+    )
+
+    val SKIP_NON_ABI_BODIES_OPTION: CliOption = CliOption(
+        "skipNonAbiBodies",
+        "<boolean>",
+        "Skip resolving the function, accessor, constructor and init bodies that the " +
+            "source-only ABI never reads. Default is true; false restores full body resolution.",
+        false,
+    )
+
+    val KEPT_BODY_STUB_CHECK_OPTION: CliOption = CliOption(
+        "keptBodyStubCheck",
+        "<boolean>",
+        "Fail the source-only ABI when a kept inline body names a class that only a Kosabi " +
+            "stub provides. Default is true; false turns the check off.",
+        false,
+    )
+
+    val STUB_INFERRED_TYPE_CHECK_OPTION: CliOption = CliOption(
+        "stubInferredTypeCheck",
+        "<boolean>",
+        "Fail the source-only ABI when a non-private declaration without a written type infers " +
+            "its type from an expression that reads a Kosabi stub. Default is false.",
+        false,
+    )
+
+    val COMPOSABLE_INLINE_BODIES_OPTION: CliOption = CliOption(
+        "composableInlineBodies",
+        "<boolean>",
+        "Keep the bodies of inline @Composable functions, lowered by the compilation's own " +
+            "Compose compiler extension (Kotlin 2.4.21 with Compose ABI emulation only). " +
+            "Default is false: such bodies fail the source-only ABI.",
+        false,
+    )
+
+    val PRESERVE_DECLARATION_ORDER_OPTION: CliOption = CliOption(
+        "preserveDeclarationOrder",
+        "<boolean>",
+        "Keep the members of each class in the order kotlinc generates them. Default is true; " +
+            "false sorts them as jvm-abi-gen sorts a class ABI when its own " +
+            "preserveDeclarationOrder option is not set.",
+        false,
+    )
+
+    val UNCOMPUTED_APPLIER_SEVERITY_OPTION: CliOption = CliOption(
+        "uncomputedApplierSeverity",
+        "info|warning|error",
+        "Severity for KOSABI_UNCOMPUTED_APPLIER diagnostics. Default is info: the lines " +
+            "stay out of build output. `error` is for diagnostic builds whose stderr is " +
+            "parsed: the warning level does not surface lines through buck on success, " +
+            "so the driver fails the diagnostic compile iff an applier is uncomputed. " +
+            "Never pass either on real builds.",
+        false,
+    )
+
+    val STAND_IN_SOURCES_OPTION: CliOption = CliOption(
+        "standInSources",
+        "<path>",
+        "A text file listing absolute paths of Kotlin and Java source files, one per line, that " +
+            "stand in for the ABI of a dependency. They are resolved with the module's sources, " +
+            "and their kept inline bodies are inlined into the module's kept bodies, but nothing " +
+            "from them is emitted or validated.",
+        false,
+    )
+
+    val LAZY_STAND_INS_OPTION: CliOption = CliOption(
+        "lazyStandIns",
+        "true|false",
+        "Experimental. Resolve the implicit types and bodies of the stand-in sources only for the " +
+            "stand-in files that the module needs whole: those declaring a kept inline body the " +
+            "module inlines, or a supertype of a class of the module. Other implicit types are " +
+            "resolved when the module reads them.",
+        false,
+    )
+
+    val STAND_IN_CLASSES_DIR_OPTION: CliOption = CliOption(
+        "standInClassesDir",
+        "<path>",
+        "Write the ABI classes of the Kotlin stand-in sources to this directory instead of " +
+            "dropping them.",
+        false,
+    )
+
+    val STAND_IN_JVM_DEFAULT_OPTION: CliOption = CliOption(
+        "standInJvmDefault",
+        "enable|no-compatibility|disable",
+        "The `-jvm-default` mode that the stand-ins' own modules are compiled with. It decides " +
+            "whether the module's classes delegate inherited stand-in interface member bodies to " +
+            "`DefaultImpls`. Default: the module's own `-jvm-default` mode.",
+        false,
+    )
+
+    val STAND_IN_JVM_DEFAULT_PATHS_OPTION: CliOption = CliOption(
+        "standInJvmDefaultPaths",
+        "<path>",
+        "A file of `<mode> <path prefix>` lines (mode: enable|no-compatibility|disable): stand-ins " +
+            "under a prefix follow that `-jvm-default` mode, the longest prefix first; the other " +
+            "stand-ins follow `standInJvmDefault`. For stand-ins from modules compiled in different " +
+            "modes.",
+        false,
+    )
+
+    val DRAFT_OPTION: CliOption = CliOption(
+        "draft",
+        "true|false",
+        "Write a draft ABI that consumers can resolve signatures against, even when the module's " +
+            "dependencies are missing from the classpath: unresolved types and kept bodies that " +
+            "name stub-only classes are reported as warnings, unresolved types are written as " +
+            "`error.NonExistentClass` (and a placeholder class of that name is written), and an " +
+            "inline function whose body cannot be kept gets a throwing body. Default is false.",
+        false,
+    )
   }
 
   override val pluginId: String
@@ -70,6 +208,21 @@ class K2JvmAbiCommandLineProcessor : CommandLineProcessor {
         ENABLE_MIXED_COMPILATION,
         DEBUG_OUTPUT_OPTION,
         ENABLE_COMPOSE_ABI_EMULATION_OPTION,
+        AST_PACKAGE_NAMES_OPTION,
+        ABI_VALIDATION_MODE_OPTION,
+        SHALLOW_CLASS_USAGE_OPTION,
+        SKIP_NON_ABI_BODIES_OPTION,
+        KEPT_BODY_STUB_CHECK_OPTION,
+        STUB_INFERRED_TYPE_CHECK_OPTION,
+        COMPOSABLE_INLINE_BODIES_OPTION,
+        PRESERVE_DECLARATION_ORDER_OPTION,
+        UNCOMPUTED_APPLIER_SEVERITY_OPTION,
+        STAND_IN_SOURCES_OPTION,
+        STAND_IN_CLASSES_DIR_OPTION,
+        LAZY_STAND_INS_OPTION,
+        STAND_IN_JVM_DEFAULT_OPTION,
+        STAND_IN_JVM_DEFAULT_PATHS_OPTION,
+        DRAFT_OPTION,
     )
 
   override fun processOption(
@@ -90,7 +243,70 @@ class K2JvmAbiCommandLineProcessor : CommandLineProcessor {
               K2JvmAbiConfigurationKeys.ENABLE_COMPOSE_ABI_EMULATION,
               value == "true",
           )
+      AST_PACKAGE_NAMES_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.AST_PACKAGE_NAMES, value != "false")
+      ABI_VALIDATION_MODE_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.ABI_VALIDATION_MODE, value)
+      SHALLOW_CLASS_USAGE_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.SHALLOW_CLASS_USAGE, value == "true")
+      SKIP_NON_ABI_BODIES_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.SKIP_NON_ABI_BODIES, value != "false")
+      KEPT_BODY_STUB_CHECK_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.KEPT_BODY_STUB_CHECK, value != "false")
+      STUB_INFERRED_TYPE_CHECK_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.STUB_INFERRED_TYPE_CHECK, value == "true")
+      COMPOSABLE_INLINE_BODIES_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.COMPOSABLE_INLINE_BODIES, value == "true")
+      PRESERVE_DECLARATION_ORDER_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.PRESERVE_DECLARATION_ORDER, value != "false")
+      UNCOMPUTED_APPLIER_SEVERITY_OPTION -> {
+        val severity = value.lowercase()
+        if (severity != "info" && severity != "warning" && severity != "error") {
+          throw CliOptionProcessingException(
+              "Unknown uncomputedApplierSeverity: $value (expected info|warning|error)",
+          )
+        }
+        configuration.put(K2JvmAbiConfigurationKeys.UNCOMPUTED_APPLIER_SEVERITY, severity)
+      }
+      STAND_IN_SOURCES_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.STAND_IN_SOURCES, value)
+      LAZY_STAND_INS_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.LAZY_STAND_INS, value.toBoolean())
+      STAND_IN_CLASSES_DIR_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.STAND_IN_CLASSES_DIR, value)
+      STAND_IN_JVM_DEFAULT_OPTION ->
+          configuration.put(K2JvmAbiConfigurationKeys.STAND_IN_JVM_DEFAULT, jvmDefaultMode(value))
+      STAND_IN_JVM_DEFAULT_PATHS_OPTION ->
+          configuration.put(
+              K2JvmAbiConfigurationKeys.STAND_IN_JVM_DEFAULT_PATHS,
+              java.io
+                  .File(value)
+                  .readLines()
+                  .map { it.trim() }
+                  .filter { it.isNotEmpty() }
+                  .map {
+                    val parts = it.split(Regex("\\s+"), limit = 2)
+                    if (parts.size != 2) {
+                      throw CliOptionProcessingException(
+                          "standInJvmDefaultPaths: expected `<mode> <path prefix>`, got `$it`",
+                      )
+                    }
+                    parts[1] to jvmDefaultMode(parts[0])
+                  },
+          )
+      DRAFT_OPTION -> configuration.put(K2JvmAbiConfigurationKeys.DRAFT, value == "true")
       else -> throw CliOptionProcessingException("Unknown option: ${option.optionName}")
     }
   }
+
+  private fun jvmDefaultMode(value: String): Boolean =
+      when (value) {
+        "enable",
+        "no-compatibility" -> true
+        "disable" -> false
+        else ->
+            throw CliOptionProcessingException(
+                "Unknown -jvm-default mode: $value (expected enable|no-compatibility|disable)",
+            )
+      }
 }

@@ -6,14 +6,15 @@
 # of this source tree. You may select, at your option, one of the
 # above-listed licenses.
 
+load("@prelude//java:compiler_depth.bzl", "compiler_depth_for_action", "max_compiler_depth")
 load(
     "@prelude//java:java_providers.bzl",
     "ClasspathSnapshotGranularity",
-    "JavaClasspathEntry",  # @unused Used as a type
     "JavaCompileOutputs",  # @unused Used as a type
     "JavaCompilingDepsTSet",  # @unused Used as a type
     "JavaLibraryInfo",
     "generate_java_classpath_snapshot",
+    "get_compiling_deps_tset",
     "make_compile_outputs",
 )
 load("@prelude//java:java_resources.bzl", "get_resources_map")
@@ -29,6 +30,7 @@ load(
 load(
     "@prelude//java/utils:java_utils.bzl",
     "CustomJdkInfo",  # @unused Used as type
+    "declare_prefixed_name",
 )
 load(
     "@prelude//jvm:cd_jar_creator_util.bzl",
@@ -40,14 +42,15 @@ load(
     "define_output_paths",
     "encode_command",
     "generate_abi_jars",
-    "get_compiling_deps_tset",
     "get_source_only_abi_compiling_deps",
+    "get_source_only_abi_jars",
     "prepare_cd_exe",
     "prepare_final_jar",
     "setup_dep_files",
 )
 load("@prelude//kotlin:kotlin_toolchain.bzl", "KotlinToolchainInfo")
-load("@prelude//kotlin:kotlin_utils.bzl", "get_kotlinc_compatible_target")
+load("@prelude//kotlin:kotlin_utils.bzl", "get_kotlinc_compatible_target", "jvm_abi_gen_preserves_declaration_order")
+load("@prelude//utils:argfile.bzl", "at_argfile")
 load("@prelude//utils:expect.bzl", "expect")
 load("@prelude//utils:utils.bzl", "map_idx")
 
@@ -80,9 +83,7 @@ def create_jar_artifact_kotlincd(
     kotlin_compiler_plugins: list[(Dependency, dict[str, [str, cmd_args]])],
     extra_kotlinc_arguments: list,
     incremental: bool,
-    enable_used_classes: bool,
     language_version: str,
-    uses_content_based_paths: bool,
     is_creating_subtarget: bool = False,
     optional_dirs: list[OutputArtifact] = [],
     jar_postprocessor: [RunInfo, None] = None,
@@ -105,10 +106,19 @@ def create_jar_artifact_kotlincd(
             )
         )
     actual_abi_generation_mode = abi_generation_mode or AbiGenerationMode("class") if srcs else AbiGenerationMode("none")
-    uses_content_based_paths = uses_content_based_paths or kotlin_toolchain.allow_experimental_content_based_path_hashing
-
-    output_paths = define_output_paths(actions, actions_identifier, label, uses_content_based_paths)
-    kotlin_classes = declare_prefixed_output(actions, actions_identifier, "__kotlin_classes__", uses_content_based_paths, dir = True)
+    kosabi_applicability_cell_root = (
+        label.cell_root
+        if not is_creating_subtarget and actual_abi_generation_mode == AbiGenerationMode("source_only") and kotlin_toolchain.kosabi_applicability_plugin != None
+        else None
+    )
+    output_paths = define_output_paths(
+        actions,
+        actions_identifier,
+        label,
+        uses_content_based_paths = True,
+        emit_compiler_class_to_source_map = not is_creating_subtarget,
+        emit_class_names = not is_creating_subtarget,
+    )
 
     # Only create class-abi inline for class-mode targets. For source_only targets,
     # the fallback in cd_jar_creator_util.bzl (create_abi) handles class-abi generation
@@ -117,8 +127,8 @@ def create_jar_artifact_kotlincd(
         not is_creating_subtarget and actual_abi_generation_mode == AbiGenerationMode("class") and kotlin_toolchain.jvm_abi_gen_plugin != None
     )
     if should_create_class_abi:
-        class_abi_jar = declare_prefixed_output(actions, actions_identifier, "class-abi.jar", uses_content_based_paths)
-        class_abi_output_dir = declare_prefixed_output(actions, actions_identifier, "class_abi_dir", uses_content_based_paths, dir = True)
+        class_abi_jar = declare_prefixed_output(actions, actions_identifier, "class-abi.jar", has_content_based_path = True)
+        class_abi_output_dir = declare_prefixed_output(actions, actions_identifier, "class_abi_dir", has_content_based_path = True, dir = True)
         jvm_abi_gen = cmd_args(output_paths.jar.as_output(), format = "{}/jvm-abi-gen.jar", parent = 1)
         should_use_jvm_abi_gen = True
     else:
@@ -127,28 +137,60 @@ def create_jar_artifact_kotlincd(
         jvm_abi_gen = None
         should_use_jvm_abi_gen = False
 
+    expect(
+        incremental == False
+        or kosabi_applicability_cell_root == None
+        or (kotlin_toolchain.kosabi_applicability_incremental and kotlin_toolchain.incremental_input_tracking),
+        "Kosabi applicability requires a full compilation unless kotlin.kosabi_applicability_incremental and " + "kotlin.incremental_input_tracking are set",
+    )
     should_kotlinc_run_incrementally = kotlin_toolchain.enable_incremental_compilation and incremental
-    should_ksp2_run_incrementally = kotlin_toolchain.ksp2_enable_incremental_processing and incremental
-    incremental_state_dir = declare_prefixed_output(actions, actions_identifier, "incremental_state", uses_content_based_paths, dir = True)
+    incremental_state_dir = declare_prefixed_output(actions, actions_identifier, "incremental_state", has_content_based_path = True, dir = True)
     incremental_metadata_ignored_inputs_tag = actions.artifact_tag()
 
-    compiling_deps_tset = get_compiling_deps_tset(actions, deps, additional_classpath_entries)
+    compiling_deps_tset = get_compiling_deps_tset(actions, deps, [additional_classpath_entries] if additional_classpath_entries else [])
+    friend_abi_compiler_depths = {}
+    for friend in friend_paths:
+        info = friend.get(JavaLibraryInfo)
+        if info and info.library_output:
+            friend_abi_compiler_depths[info.library_output.abi] = info.library_output.abi_compiler_depth
+    full_library_compiler_depth = compiler_depth_for_action(
+        label, "kotlincd_jar", compiling_deps_tset, identifier = actions_identifier, additional_depth = max_compiler_depth(friend_abi_compiler_depths.values())
+    )
 
     # Compute the reduced SO-ABI classpath for applicability checking during
     # library builds. The applicability plugin needs to know which deps will be
     # available during source-only-abi generation (only deps with
     # required_for_source_only_abi=True or in source_only_abi_deps).
-    source_only_abi_applicability_classpath = []
+    source_only_abi_applicability_classpath = cmd_args()
+    so_abi_deps = None
     if actual_abi_generation_mode == AbiGenerationMode("source_only"):
-        so_abi_deps = get_source_only_abi_compiling_deps(compiling_deps_tset, source_only_abi_deps)
-        source_only_abi_applicability_classpath = [dep.abi for dep in so_abi_deps]
+        so_abi_deps = get_source_only_abi_compiling_deps(actions, compiling_deps_tset, source_only_abi_deps)
+        # Availability jars cost one extra action per source_only library; only
+        # incrementally-compiled targets recover that cost, so the rest keep
+        # the full source-only-ABI jars on the applicability classpath.
+        if kotlin_toolchain.kosabi_availability_jars != None and should_kotlinc_run_incrementally:
+            # The jars themselves are inputs that no dep file covers, so any change to them would rerun
+            # this compile; the availability jars change only when what the checks read changes.
+            source_only_abi_applicability_classpath = _availability_jars(
+                actions,
+                actions_identifier,
+                kotlin_toolchain.kosabi_availability_jars,
+                get_source_only_abi_jars(so_abi_deps, compiling_deps_tset, source_only_abi_deps),
+            )
+        else:
+            source_only_abi_applicability_classpath = cmd_args(so_abi_deps.project_as_args("source_only_abi_jars"))
 
-    track_class_usage = enable_used_classes and enable_depfiles and kotlin_toolchain.track_class_usage_plugin != None
+    # Whether an incremental round's verdict comes from applicability, which the incremental compiler does not
+    # track: turning it on or off changes `incremental_config.json`, which forces a full round. Changes to the
+    # reduced classpath itself are fingerprinted by kotlincd.
+    incremental_applicability_config = struct(mode = "ENFORCE") if kosabi_applicability_cell_root != None and should_kotlinc_run_incrementally else None
+
+    track_class_usage = enable_depfiles and kotlin_toolchain.track_class_usage_plugin != None
 
     if track_files_which_skipped_compilation:
-        files_which_skipped_compilation = declare_prefixed_output(actions, actions_identifier, "files_which_skipped_compilation", uses_content_based_paths)
+        files_which_skipped_compilation = declare_prefixed_output(actions, actions_identifier, "files_which_skipped_compilation", has_content_based_path = True)
         jvm_abi_files_which_skipped_compilation = (
-            declare_prefixed_output(actions, actions_identifier, "jvm_abi_files_which_skipped_compilation", uses_content_based_paths)
+            declare_prefixed_output(actions, actions_identifier, "jvm_abi_files_which_skipped_compilation", has_content_based_path = True)
             if should_use_jvm_abi_gen
             else None
         )
@@ -170,11 +212,11 @@ def create_jar_artifact_kotlincd(
         track_class_usage,
         compiling_deps_tset,
         debug_port,
-        uses_content_based_paths,
         incremental_metadata_ignored_inputs_tag,
         jar_postprocessor,
         files_which_skipped_compilation,
         jvm_abi_files_which_skipped_compilation,
+        incremental_applicability_config,
     )
 
     library_classpath_jars_tag = actions.artifact_tag()
@@ -193,6 +235,7 @@ def create_jar_artifact_kotlincd(
         abi_generation_mode = actual_abi_generation_mode,
         resources_map = resources_map,
         extra_arguments = extra_arguments,
+        use_abi_dirs = bool(not is_creating_subtarget and srcs and track_class_usage and kotlin_toolchain.dep_files == DepFiles("per_class")),
     )
 
     # this is required for the Kotlin compiler to be able to use jspecify annotations
@@ -204,28 +247,28 @@ def create_jar_artifact_kotlincd(
         extra_kotlinc_arguments = extra_kotlinc_arguments,
         bootclasspath_entries = bootclasspath_entries,
         bootclasspath_snapshot_entries = bootclasspath_snapshot_entries,
-        friend_paths = friend_paths,
+        friend_paths = [friend_path.library_output.abi for friend_path in map_idx(JavaLibraryInfo, friend_paths) if friend_path.library_output],
         target_level = target_level,
         should_use_jvm_abi_gen = should_use_jvm_abi_gen,
-        actual_abi_generation_mode = actual_abi_generation_mode,
+        kosabi_applicability_cell_root = kosabi_applicability_cell_root,
         should_kotlinc_run_incrementally = should_kotlinc_run_incrementally,
-        should_ksp2_run_incrementally = should_ksp2_run_incrementally,
         incremental_state_dir = incremental_state_dir,
         language_version = language_version,
-        kotlin_classes = kotlin_classes,
         source_only_abi_applicability_classpath = source_only_abi_applicability_classpath,
+        library_ksp_options = _ksp_options(kotlin_toolchain.library_ksp_options, annotation_processor_properties),
     )
 
     library_command_builder = command_builder(
         kotlin_extra_params = kotlin_extra_params,
         provide_classpath_snapshot = should_kotlinc_run_incrementally,
+        incremental_metadata_ignored_inputs_tag = incremental_metadata_ignored_inputs_tag if should_kotlinc_run_incrementally else None,
     )
     command = library_command_builder(
         build_mode = BuildMode("LIBRARY"),
         target_type = TargetType("library"),
         output_paths = output_paths,
         classpath_jars_tag = library_classpath_jars_tag,
-        source_only_abi_compiling_deps = [],
+        source_only_abi_compiling_deps = None,
         track_class_usage = track_class_usage,
     )
     proto, used_jars_json = define_kotlincd_action(
@@ -239,7 +282,7 @@ def create_jar_artifact_kotlincd(
         target_type = TargetType("library"),
         is_creating_subtarget = is_creating_subtarget,
         incremental_state_dir = incremental_state_dir,
-        should_action_run_incrementally = should_kotlinc_run_incrementally or should_ksp2_run_incrementally,
+        should_action_run_incrementally = should_kotlinc_run_incrementally,
     )
 
     final_jar_output = prepare_final_jar(
@@ -252,11 +295,12 @@ def create_jar_artifact_kotlincd(
         jar_postprocessor = jar_postprocessor,
         jar_postprocessor_runner = java_toolchain.postprocessor_runner[RunInfo] if java_toolchain.postprocessor_runner else None,
         zip_scrubber = java_toolchain.zip_scrubber,
-        uses_content_based_paths = uses_content_based_paths,
+        uses_content_based_paths = True,
         postprocessor_merged_into_compile_action = jar_postprocessor != None,
     )
 
     if not is_creating_subtarget:
+        source_only_friend_abis = get_source_only_friend_path_abis(friend_paths, source_only_abi_deps)
         kotlin_extra_params_builder = partial(
             _encode_kotlin_extra_params,
             kotlin_toolchain = kotlin_toolchain,
@@ -264,19 +308,20 @@ def create_jar_artifact_kotlincd(
             extra_kotlinc_arguments = extra_kotlinc_arguments,
             bootclasspath_entries = bootclasspath_entries,
             bootclasspath_snapshot_entries = bootclasspath_snapshot_entries,
-            friend_paths = friend_paths,
+            friend_paths = source_only_friend_abis,
             target_level = target_level,
             should_use_jvm_abi_gen = should_use_jvm_abi_gen,
-            actual_abi_generation_mode = actual_abi_generation_mode,
+            kosabi_applicability_cell_root = None,
             should_kotlinc_run_incrementally = False,
-            should_ksp2_run_incrementally = False,
             incremental_state_dir = None,
             language_version = language_version,
-            source_only_abi_applicability_classpath = [],
+            source_only_abi_applicability_classpath = cmd_args(),
+            kosabi_jvm_abi_gen_options = kotlin_toolchain.kosabi_jvm_abi_gen_options + _kosabi_member_order_options(kotlin_toolchain, extra_kotlinc_arguments),
+            source_only_abi_ksp_options = _ksp_options(kotlin_toolchain.source_only_abi_ksp_options, annotation_processor_properties),
         )
 
         # kotlincd does not support source abi
-        class_abi, _, source_only_abi, classpath_abi, classpath_abi_dir = generate_abi_jars(
+        class_abi, _, source_only_abi, classpath_abi, classpath_abi_dir, abi_compiler_depth = generate_abi_jars(
             actions = actions,
             actions_identifier = actions_identifier,
             label = label,
@@ -289,11 +334,15 @@ def create_jar_artifact_kotlincd(
             source_only_abi_deps = source_only_abi_deps,
             class_abi_jar = class_abi_jar,
             class_abi_output_dir = class_abi_output_dir,
-            track_class_usage = True,
+            track_class_usage = kotlin_toolchain.track_class_usage_plugin != None,
             encode_abi_command = command_builder,
             define_action = define_kotlincd_action,
-            uses_content_based_paths = uses_content_based_paths,
+            uses_content_based_paths = True,
             kotlin_extra_params_builder = kotlin_extra_params_builder,
+            source_only_abi_compiling_deps = so_abi_deps,
+            compiler_category = "kotlincd_jar",
+            full_library_compiler_depth = full_library_compiler_depth,
+            additional_compiler_depth = max_compiler_depth([friend_abi_compiler_depths[abi] for abi in source_only_friend_abis]),
         )
         abi_jar_snapshot = generate_java_classpath_snapshot(
             actions, java_toolchain.cp_snapshot_generator, ClasspathSnapshotGranularity("CLASS_MEMBER_LEVEL"), classpath_abi, actions_identifier
@@ -311,12 +360,15 @@ def create_jar_artifact_kotlincd(
                 source_only_abi = source_only_abi,
                 classpath_abi = classpath_abi,
                 classpath_abi_dir = classpath_abi_dir,
+                full_library_compiler_depth = full_library_compiler_depth,
+                abi_compiler_depth = abi_compiler_depth,
                 required_for_source_only_abi = required_for_source_only_abi,
                 annotation_processor_output = output_paths.annotations,
                 incremental_state_dir = incremental_state_dir,
                 abi_jar_snapshot = abi_jar_snapshot,
                 used_jars_json = used_jars_json,
-                kotlin_classes = kotlin_classes,
+                compiler_class_to_source_map = output_paths.compiler_class_to_source_map,
+                class_names = output_paths.class_names,
             ),
             proto,
             tracking_outputs,
@@ -332,11 +384,79 @@ def create_jar_artifact_kotlincd(
                 required_for_source_only_abi = required_for_source_only_abi,
                 annotation_processor_output = output_paths.annotations,
                 abi_jar_snapshot = full_jar_snapshot,
+                full_library_compiler_depth = full_library_compiler_depth,
+                abi_compiler_depth = full_library_compiler_depth,
                 used_jars_json = used_jars_json,
             ),
             proto,
             {},
         )
+
+def _availability_jars(actions: AnalysisActions, actions_identifier: [str, None], tool: Dependency, jars: list[Artifact]) -> cmd_args:
+    """The availability jars of `jars`, in the same order: see AvailabilityJars."""
+    # The i-th availability jar is `<output>/<i>/<cell>.<package>.<target>/<jar name>`, so the compile
+    # command still shows which dependency each one stands for.
+    names = [_availability_jar_name(jar) for jar in jars]
+    args = []
+    for name, jar in zip(names, jars):
+        args.extend([name, jar])
+    output = declare_prefixed_output(actions, actions_identifier, "source_only_abi_availability_jars", has_content_based_path = True, dir = True)
+    actions.run(
+        cmd_args(
+            tool[RunInfo],
+            output.as_output(),
+            at_argfile(
+                actions = actions,
+                name = declare_prefixed_name("source_only_abi_availability_jars.args", actions_identifier),
+                args = args,
+                has_content_based_path = True,
+            ),
+        ),
+        category = "kosabi_availability_jars",
+        identifier = actions_identifier,
+    )
+    return cmd_args([cmd_args(output, format = "{}/" + str(index) + "/" + name) for index, name in enumerate(names)])
+
+def _availability_jar_name(jar: Artifact) -> str:
+    # Classpath jars are build outputs, so they have an owner.
+    owner = jar.owner
+    return "{}.{}.{}/{}".format(owner.cell, owner.package.replace("/", "."), owner.name, jar.basename)
+
+def _kosabi_member_order_options(kotlin_toolchain: KotlinToolchainInfo, extra_kotlinc_arguments: list) -> list[str]:
+    """The k2-jvm-abi-gen options that order the members of the source-only ABI as the class ABI of
+    a class-mode target orders them."""
+
+    # jvm-abi-gen writes that class ABI, sorting its members unless the target sets jvm-abi-gen's
+    # preserveDeclarationOrder option. Without jvm-abi-gen, the class ABI generator keeps the
+    # order of the library jar.
+    if kotlin_toolchain.jvm_abi_gen_plugin == None or jvm_abi_gen_preserves_declaration_order(extra_kotlinc_arguments):
+        return []
+    return ["preserveDeclarationOrder=false"]
+
+def get_source_only_friend_path_abis(friend_paths: list[Dependency], source_only_abi_deps: list[Dependency]) -> list[Artifact]:
+    """Returns friend ABI jars restricted to the source-only ABI classpath."""
+    if not friend_paths:
+        return []
+
+    # Friendship grants internal access to a library already on the classpath; it does not add
+    # that library to the classpath. Passing an excluded friend's jar to a source-only action
+    # therefore only creates an unnecessary build dependency.
+    # Match the reduced classpath by artifact, including aliases of the same library.
+    explicit_abis = set()
+    for dep in source_only_abi_deps:
+        info = dep.get(JavaLibraryInfo)
+        if info and info.library_output:
+            explicit_abis.add(info.library_output.abi)
+
+    friends = []
+    for dep in friend_paths:
+        info = dep.get(JavaLibraryInfo)
+        if not info or not info.library_output:
+            continue
+        entry = info.library_output
+        if entry.required_for_source_only_abi or entry.abi in explicit_abis:
+            friends.append(entry.abi)
+    return friends
 
 def _encode_kotlin_extra_params(
     kotlin_toolchain: KotlinToolchainInfo,
@@ -344,19 +464,19 @@ def _encode_kotlin_extra_params(
     extra_kotlinc_arguments: list,
     bootclasspath_entries: list[Artifact],
     bootclasspath_snapshot_entries: list[Artifact],
-    friend_paths: list[Dependency],
+    friend_paths: list[Artifact],
     target_level: int,
     should_use_jvm_abi_gen: bool,
-    actual_abi_generation_mode: AbiGenerationMode,
+    kosabi_applicability_cell_root,
     should_kotlinc_run_incrementally: bool,
-    should_ksp2_run_incrementally: bool,
     incremental_state_dir: Artifact | None,
     language_version: str,
-    kotlin_classes: Artifact,
-    source_only_abi_applicability_classpath: list[Artifact] = [],
+    source_only_abi_applicability_classpath: cmd_args = cmd_args(),
+    kosabi_jvm_abi_gen_options: list[str] = [],
+    source_only_abi_ksp_options: list[str] = [],
+    library_ksp_options: list[str] = [],
 ):
     kosabiPluginOptionsMap = {}
-    is_source_only_abi = actual_abi_generation_mode == AbiGenerationMode("source_only")
 
     if kotlin_toolchain.kosabi_stubs_gen_k2_plugin != None:
         kosabiPluginOptionsMap["kosabi_stubs_gen_k2_plugin"] = kotlin_toolchain.kosabi_stubs_gen_k2_plugin
@@ -364,34 +484,64 @@ def _encode_kotlin_extra_params(
     if kotlin_toolchain.kosabi_applicability_plugin != None:
         kosabiPluginOptionsMap["kosabi_applicability_plugin"] = kotlin_toolchain.kosabi_applicability_plugin
 
+    if kosabi_applicability_cell_root != None:
+        kosabiPluginOptionsMap["kosabi_applicability_cell_root"] = cmd_args(kosabi_applicability_cell_root, delimiter = "")
+
     if kotlin_toolchain.kosabi_jvm_abi_gen_k2_plugin != None:
         kosabiPluginOptionsMap["kosabi_jvm_abi_gen_k2_plugin"] = kotlin_toolchain.kosabi_jvm_abi_gen_k2_plugin
 
+    # Rokoko stubgen .so (prototype engine). Present only when
+    # kotlin.stubgen_engine=rokoko; the Java side branches on its presence.
+    # Excluded from main-compile -Xplugin args in KosabiPluginOptions.
+    if kotlin_toolchain.rokoko_stubgen_so != None:
+        kosabiPluginOptionsMap["rokoko_stubgen_so"] = kotlin_toolchain.rokoko_stubgen_so[DefaultInfo].default_outputs[0]
+
+    # Only a non-empty list is encoded, so an action without such options keeps its key.
+    optional_params = {}
+    if source_only_abi_ksp_options:
+        optional_params["sourceOnlyAbiKspOptions"] = source_only_abi_ksp_options
+    if library_ksp_options:
+        optional_params["libraryKspOptions"] = library_ksp_options
+
     return struct(
         extraClassPaths = bootclasspath_entries,
-        extraClassPathSnapshots = bootclasspath_snapshot_entries,
+        extraClassPathSnapshots = bootclasspath_snapshot_entries if should_kotlinc_run_incrementally else [],
         standardLibraryClassPath = kotlin_toolchain.kotlin_stdlib[JavaLibraryInfo].library_output.full_library,
         annotationProcessingClassPath = kotlin_toolchain.annotation_processing_jar[JavaLibraryInfo].library_output.full_library,
         jvmAbiGenPlugin = kotlin_toolchain.jvm_abi_gen_plugin,
         kotlinCompilerPlugins = {plugin[DefaultInfo].default_outputs[0]: {"params": plugin_options} for plugin, plugin_options in kotlin_compiler_plugins},
         kosabiPluginOptions = struct(**kosabiPluginOptionsMap),
-        friendPaths = [friend_path.library_output.abi for friend_path in map_idx(JavaLibraryInfo, friend_paths) if friend_path.library_output],
+        friendPaths = friend_paths,
         kotlinHomeLibraries = kotlin_toolchain.kotlin_home_libraries,
         jvmTarget = get_kotlinc_compatible_target(str(target_level)),
-        kosabiJvmAbiGenEarlyTerminationMessagePrefix = "exception: java.lang.RuntimeException: Terminating compilation. We're done with ABI.",
         shouldUseJvmAbiGen = should_use_jvm_abi_gen,
-        shouldVerifySourceOnlyAbiConstraints = is_source_only_abi,
-        shouldGenerateAnnotationProcessingStats = True,
+        shouldVerifySourceOnlyAbiConstraints = kosabi_applicability_cell_root != None,
         extraKotlincArguments = extra_kotlinc_arguments,
         depTrackerPlugin = kotlin_toolchain.track_class_usage_plugin,
         shouldKotlincRunIncrementally = should_kotlinc_run_incrementally,
-        shouldKsp2RunIncrementally = should_ksp2_run_incrementally,
+        shouldKosabiUseShallowClassUsage = kotlin_toolchain.kosabi_shallow_class_usage,
+        kosabiAbiValidationMode = kotlin_toolchain.kosabi_abi_validation_mode,
+        kosabiJvmAbiGenOptions = kosabi_jvm_abi_gen_options,
+        disableKosabiKeptBodyStubCheck = not kotlin_toolchain.kosabi_kept_body_stub_check,
+        shouldReclaimReadOnlyOutputs = kotlin_toolchain.reclaim_read_only_outputs,
         incrementalStateDir = incremental_state_dir.as_output() if incremental_state_dir else None,
         languageVersion = language_version,
-        kotlinClassesDir = kotlin_classes.as_output(),
         javaBinary = cmd_args(kotlin_toolchain.java_binary_for_kotlincd[RunInfo], delimiter = " ") if kotlin_toolchain.java_binary_for_kotlincd else "",
         applicabilityClasspath = source_only_abi_applicability_classpath,
+        shouldTrackIncrementalInputs = kotlin_toolchain.incremental_input_tracking,
+        **optional_params,
     )
+
+def _ksp_options(by_processor: dict[str, list[str]], annotation_processor_properties: AnnotationProcessorProperties) -> list[str]:
+    """The toolchain's KSP options (`source_only_abi_ksp_options` or `library_ksp_options`) for the
+    processors this target runs."""
+    if not by_processor:
+        return []
+    options = []
+    for annotation_processor in annotation_processor_properties.annotation_processors:
+        for name in annotation_processor.processors:
+            options.extend(by_processor.get(name, []))
+    return options
 
 def _command_builder(
     label: Label,
@@ -408,6 +558,7 @@ def _command_builder(
     abi_generation_mode: AbiGenerationMode,
     resources_map: dict[str, Artifact],
     extra_arguments: cmd_args,
+    use_abi_dirs: bool,
 ):
     return partial(
         _encode_kotlin_command,
@@ -425,6 +576,7 @@ def _command_builder(
         abi_generation_mode = abi_generation_mode,
         resources_map = resources_map,
         extra_arguments = extra_arguments,
+        use_abi_dirs = use_abi_dirs,
     )
 
 def _encode_kotlin_command(
@@ -444,6 +596,8 @@ def _encode_kotlin_command(
     extra_arguments: cmd_args,
     kotlin_extra_params: [struct, None],
     provide_classpath_snapshot: bool,
+    use_abi_dirs: bool,
+    incremental_metadata_ignored_inputs_tag: ArtifactTag | None = None,
 ):
     return partial(
         encode_command,
@@ -463,7 +617,18 @@ def _encode_kotlin_command(
         extra_arguments = extra_arguments,
         kotlin_extra_params = kotlin_extra_params,
         provide_classpath_snapshot = provide_classpath_snapshot,
+        use_abi_dirs = use_abi_dirs,
+        incremental_metadata_ignored_inputs_tag = incremental_metadata_ignored_inputs_tag,
     )
+
+def _is_small_compile(srcs: list[Artifact], max_srcs: int) -> bool:
+    if len(srcs) > max_srcs:
+        return False
+    for src in srcs:
+        # A source archive can hold any number of files.
+        if src.extension in (".srcjar", ".zip", ".jar"):
+            return False
+    return True
 
 # buildifier: disable=uninitialized
 # buildifier: disable=unused-variable
@@ -481,11 +646,11 @@ def _define_kotlincd_action(
     track_class_usage: bool,
     compiling_deps_tset: [JavaCompilingDepsTSet, None],
     debug_port: [int, None],
-    uses_content_based_paths: bool,
     incremental_metadata_ignored_inputs_tag: ArtifactTag,
     jar_postprocessor: [RunInfo, None],
     files_which_skipped_compilation: [Artifact, None],
     jvm_abi_files_which_skipped_compilation: [Artifact, None],
+    incremental_applicability_config: [struct, None],
     # end of factory provided
     category_prefix: str,
     actions_identifier: [str, None],
@@ -495,13 +660,10 @@ def _define_kotlincd_action(
     classpath_jars_tag: ArtifactTag,
     abi_dir: Artifact | None,
     target_type: TargetType,
-    source_only_abi_compiling_deps: list[JavaClasspathEntry] = [],
     is_creating_subtarget: bool = False,
     incremental_state_dir: Artifact | None = None,
     should_action_run_incrementally: bool = False,
 ):
-    _unused = source_only_abi_compiling_deps
-
     compiler = kotlin_toolchain.kotlincd[DefaultInfo].default_outputs[0]
     exe, local_only = prepare_cd_exe(
         qualified_name,
@@ -517,6 +679,7 @@ def _define_kotlincd_action(
         extra_jvm_args = kotlin_toolchain.kotlincd_jvm_args,
         extra_jvm_args_target = kotlin_toolchain.kotlincd_jvm_args_target,
         java_runtime_version = java_toolchain.java_runtime_version,
+        non_worker_jvm_args = kotlin_toolchain.kotlincd_small_action_jvm_args if _is_small_compile(srcs, kotlin_toolchain.kotlincd_small_action_max_srcs) else [],
     )
 
     args = cmd_args()
@@ -548,6 +711,9 @@ def _define_kotlincd_action(
             post_build_params["libraryJar"] = output_paths.jar.as_output()
         post_build_params["postProcessorCmd"] = cmd_args(jar_postprocessor, delimiter = " ")
 
+    if output_paths.class_names:
+        post_build_params["classNamesFile"] = output_paths.class_names.as_output()
+
     dep_files = {}
     used_jars_json_output = None
     if (
@@ -560,20 +726,12 @@ def _define_kotlincd_action(
             cmd_args(output_paths.jar.as_output(), format = "{}/used-classes.json", parent = 1),
             cmd_args(output_paths.jar.as_output(), format = "{}/kotlin-used-classes.json", parent = 1),
         ]
-        used_jars_json_output = declare_prefixed_output(actions, actions_identifier, "jar/used-jars.json", uses_content_based_paths)
-        abi_to_abi_dir_map = None
-        if kotlin_toolchain.dep_files == DepFiles("per_class"):
-            if target_type == TargetType("source_only_abi"):
-                abi_as_dir_deps = [dep for dep in source_only_abi_compiling_deps if dep.abi_as_dir]
-                abi_to_abi_dir_map = [cmd_args(dep.abi, dep.abi_as_dir, delimiter = " ") for dep in abi_as_dir_deps]
-                args.add(classpath_jars_tag.tag_artifacts(cmd_args(hidden = [dep.abi_as_dir for dep in abi_as_dir_deps])))
-            elif compiling_deps_tset:
-                abi_to_abi_dir_map = compiling_deps_tset.project_as_args("abi_to_abi_dir")
-                args.add(
-                    incremental_metadata_ignored_inputs_tag.tag_artifacts(
-                        classpath_jars_tag.tag_artifacts(cmd_args(hidden = compiling_deps_tset.project_as_args("abi_dirs")))
-                    )
-                )
+        if target_type == TargetType("library"):
+            used_jars_json_output = declare_prefixed_output(actions, actions_identifier, "jar/used-jars.json", has_content_based_path = True)
+        if should_action_run_incrementally and kotlin_toolchain.dep_files == DepFiles("per_class") and compiling_deps_tset:
+            # The combined projection is excluded from incremental metadata to avoid
+            # enumerating ABI directories; the incremental compiler still needs the jars.
+            args.add(classpath_jars_tag.tag_artifacts(cmd_args(hidden = compiling_deps_tset.project_as_args("args_for_compiling", ordering = "topological"))))
         setup_dep_files(
             actions,
             actions_identifier,
@@ -581,8 +739,7 @@ def _define_kotlincd_action(
             classpath_jars_tag,
             used_classes_json_outputs,
             used_jars_json_output,
-            abi_to_abi_dir_map,
-            uses_content_based_paths,
+            uses_content_based_paths = True,
         )
 
         dep_files["classpath_jars"] = classpath_jars_tag
@@ -592,26 +749,16 @@ def _define_kotlincd_action(
         postBuildParams = post_build_params,
     )
 
-    proto = declare_prefixed_output(actions, actions_identifier, "jar_command.proto.json", uses_content_based_paths)
+    proto = declare_prefixed_output(actions, actions_identifier, "jar_command.proto.json", has_content_based_path = True)
+    dep_file_fingerprints = []
     if dep_files:
-        # This is a little bit convoluted due to the way that content-based paths affect argfiles.
-        # If an unused tagged input changes, we don't want to re-run the action, but if it is a
-        # content-based input that is written to the argfile, then the argfile will also change
-        # and that would cause a re-run.
-        #
-        # We therefore write the argfile twice: the "real" argfile, which is used in the action
-        # and tagged as unused so that it is not used for dep-file comparison, and an argfile
-        # that uses placeholders instead of content-based paths, which is not tagged for dep-files
-        # and therefore causes a dep-file miss if it changes.
-        proto_dep_files_placeholder = declare_prefixed_output(
-            actions, actions_identifier, "jar_command_dep_files_placeholder.proto.json", uses_content_based_paths
+        proto, fingerprint = actions.write_json(
+            proto,
+            kotlin_build_command,
+            dep_files_fingerprint_using_canonical_paths = True,
         )
-
-        proto_for_args = classpath_jars_tag.tag_artifacts(actions.write_json(proto, kotlin_build_command))
-        proto_with_inputs_for_dep_files = actions.write_json(
-            proto_dep_files_placeholder, kotlin_build_command, with_inputs = True, use_dep_files_placeholder_for_content_based_paths = True
-        )
-        args.add(cmd_args(hidden = proto_with_inputs_for_dep_files))
+        proto_for_args = classpath_jars_tag.tag_artifacts(proto)
+        dep_file_fingerprints.append(fingerprint)
     else:
         proto_for_args = actions.write_json(proto, kotlin_build_command, with_inputs = True)
 
@@ -625,7 +772,7 @@ def _define_kotlincd_action(
     if should_action_run_incrementally:
         args.add(
             "--incremental-config-file",
-            _create_incremental_config(actions, actions_identifier, kotlin_build_command, kotlin_toolchain.kotlin_version, uses_content_based_paths),
+            _create_incremental_config(actions, actions_identifier, kotlin_build_command, kotlin_toolchain.kotlin_version, incremental_applicability_config),
         )
 
     incremental_run_params = (
@@ -647,6 +794,7 @@ def _define_kotlincd_action(
         category = "{}kotlincd_jar".format(category_prefix),
         identifier = actions_identifier,
         dep_files = dep_files,
+        dep_file_fingerprints = dep_file_fingerprints,
         allow_dep_file_cache_upload = True,
         allow_cache_upload = True,
         exe = exe,
@@ -659,14 +807,53 @@ def _define_kotlincd_action(
     return proto, used_jars_json_output
 
 def _create_incremental_config(
-    actions: AnalysisActions, actions_identifier: [str, None], kotlin_build_command: struct, kotlin_version: str, uses_content_based_paths: bool
+    actions: AnalysisActions,
+    actions_identifier: [str, None],
+    kotlin_build_command: struct,
+    kotlin_version: str,
+    applicability: [struct, None],
 ):
-    incremental_meta_data_output = declare_prefixed_output(actions, actions_identifier, "incremental_config.json", uses_content_based_paths)
+    incremental_meta_data_output = declare_prefixed_output(actions, actions_identifier, "incremental_config.json", has_content_based_path = True)
+    kotlin_extra_params = kotlin_build_command.buildCommand.kotlinExtraParams
+
+    # Optional fields, absent from the default config, so that the config of an action without input tracking and
+    # without incremental applicability is the same as before either existed.
+    optional_fields = {}
+
+    # With input tracking, the other settings that kotlincd turns into compiler arguments, so that a change
+    # compiles in full. Switching tracking either way changes the config, so that no round compares with a
+    # record from before tracking was turned off.
+    if kotlin_extra_params.shouldTrackIncrementalInputs:
+        optional_fields["compiler_settings"] = _compiler_settings(kotlin_extra_params)
+    if applicability:
+        optional_fields["applicability"] = applicability
     incremental_meta_data = struct(
-        version = 3,
+        version = 4,
         track_class_usage = kotlin_build_command.buildCommand.baseJarCommand.trackClassUsage,
-        should_use_jvm_abi_gen = kotlin_build_command.buildCommand.kotlinExtraParams.shouldUseJvmAbiGen,
-        extra_kotlinc_arguments = kotlin_build_command.buildCommand.kotlinExtraParams.extraKotlincArguments,
+        should_use_jvm_abi_gen = kotlin_extra_params.shouldUseJvmAbiGen,
+        extra_kotlinc_arguments = kotlin_extra_params.extraKotlincArguments,
         kotlin_version = kotlin_version,
+        **optional_fields,
     )
     return actions.write_json(incremental_meta_data_output, incremental_meta_data, with_inputs = True)
+
+def _compiler_settings(kotlin_extra_params: struct) -> struct:
+    """
+    The settings in `kotlinExtraParams` that kotlincd turns into compiler arguments, besides those the
+    incremental config records anyway. Paths, not content: kotlincd compares the content of compiler plugins
+    and of the files that options name itself. Friend paths are recorded by their owners: they are classpath
+    entries, whose paths can change with their content, which the classpath snapshots track.
+    """
+    return struct(
+        jvm_target = kotlin_extra_params.jvmTarget,
+        language_version = kotlin_extra_params.languageVersion,
+        kotlin_compiler_plugins = kotlin_extra_params.kotlinCompilerPlugins,
+        kosabi_plugin_options = kotlin_extra_params.kosabiPluginOptions,
+        friend_paths = [str(path.owner.raw_target()) if path.owner else path.short_path for path in kotlin_extra_params.friendPaths],
+        kotlin_home_libraries = kotlin_extra_params.kotlinHomeLibraries,
+        jvm_abi_gen_plugin = kotlin_extra_params.jvmAbiGenPlugin,
+        dep_tracker_plugin = kotlin_extra_params.depTrackerPlugin,
+        should_verify_source_only_abi_constraints = kotlin_extra_params.shouldVerifySourceOnlyAbiConstraints,
+        kosabi_abi_validation_mode = kotlin_extra_params.kosabiAbiValidationMode,
+        should_kosabi_use_shallow_class_usage = kotlin_extra_params.shouldKosabiUseShallowClassUsage,
+    )

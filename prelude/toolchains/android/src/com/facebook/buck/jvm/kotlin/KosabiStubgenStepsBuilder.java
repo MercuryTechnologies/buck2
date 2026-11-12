@@ -11,6 +11,9 @@
 package com.facebook.buck.jvm.kotlin;
 
 import static com.facebook.buck.jvm.java.JavaPaths.SRC_ZIP;
+import static com.facebook.buck.jvm.kotlin.AnnotationProcessorUtils.getAnnotationProcessors;
+import static com.facebook.buck.jvm.kotlin.DaemonKotlincToJarStepFactory.KOTLIN_PATH_MATCHER;
+import static com.facebook.buck.jvm.kotlin.DaemonKotlincToJarStepFactory.SRC_ZIP_MATCHER;
 
 import com.facebook.buck.core.filesystems.AbsPath;
 import com.facebook.buck.core.filesystems.RelPath;
@@ -20,7 +23,9 @@ import com.facebook.buck.jvm.core.BuildTargetValue;
 import com.facebook.buck.jvm.core.BuildTargetValueExtraParams;
 import com.facebook.buck.jvm.java.CompilerParameters;
 import com.facebook.buck.jvm.java.JarParameters;
+import com.facebook.buck.jvm.java.JavacPluginParams;
 import com.facebook.buck.jvm.java.RemoveClassesPatternsMatcher;
+import com.facebook.buck.jvm.java.ResolvedJavacPluginProperties;
 import com.facebook.buck.jvm.kotlin.cd.analytics.KotlinCDAnalytics;
 import com.facebook.buck.jvm.kotlin.kotlinc.Kotlinc;
 import com.facebook.buck.step.isolatedsteps.IsolatedStep;
@@ -28,6 +33,8 @@ import com.facebook.buck.step.isolatedsteps.common.MakeCleanDirectoryIsolatedSte
 import com.facebook.buck.step.isolatedsteps.common.ZipIsolatedStep;
 import com.facebook.buck.step.isolatedsteps.java.JarDirectoryStep;
 import com.facebook.buck.util.zip.ZipCompressionLevel;
+import com.facebook.infer.annotation.Nullsafe;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -37,8 +44,33 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.logging.Level;
 
+@Nullsafe(Nullsafe.Mode.LOCAL)
 public class KosabiStubgenStepsBuilder {
   private static final String VERBOSE = "-verbose";
+
+  /**
+   * Source archives with this suffix are not read by stubgen. Their sources must compile without
+   * stubs, against the source-only ABI classpath and the rule's other sources; KSP and kotlinc
+   * still read them. A source that does need a stub fails the source-only ABI compile.
+   */
+  static final String NO_STUBGEN_SRC_ZIP = ".no_stubgen" + SRC_ZIP;
+
+  /**
+   * {@code sourceFilePaths} without {@link #NO_STUBGEN_SRC_ZIP} archives, unless that leaves no
+   * Kotlin source, which stubgen requires.
+   */
+  @VisibleForTesting
+  static ImmutableSortedSet<RelPath> getStubgenSourceFilePaths(
+      ImmutableSortedSet<RelPath> sourceFilePaths) {
+    ImmutableSortedSet<RelPath> stubgenSourceFilePaths =
+        sourceFilePaths.stream()
+            .filter(path -> !path.toString().endsWith(NO_STUBGEN_SRC_ZIP))
+            .collect(ImmutableSortedSet.toImmutableSortedSet(RelPath.comparator()));
+    boolean hasKotlinSources =
+        stubgenSourceFilePaths.stream()
+            .anyMatch(path -> KOTLIN_PATH_MATCHER.matches(path) || SRC_ZIP_MATCHER.matches(path));
+    return hasKotlinSources ? stubgenSourceFilePaths : sourceFilePaths;
+  }
 
   public static void prepareKosabiStubgenIfNeeded(
       RelPath buckOut,
@@ -97,35 +129,63 @@ public class KosabiStubgenStepsBuilder {
       steps.addAll(MakeCleanDirectoryIsolatedStep.of(stubgenOutputDir));
       steps.addAll(MakeCleanDirectoryIsolatedStep.of(stubsOutputZipDir));
 
-      steps.add(
-          new KosabiStubgenStep(
-              invokingRule,
-              outputDirectory.getPath(),
-              sourceFilePaths,
-              pathToSrcsList,
-              allClasspaths,
-              extraParams.getKotlinHomeLibraries(),
-              reportsOutput,
-              kotlinc,
-              ImmutableList.of(),
-              ImmutableList.of(VERBOSE),
-              parameters.getOutputPaths(),
-              parameters.getShouldTrackClassUsage(),
-              buckOut,
-              allKosabiPluginOptionPath.entrySet().stream()
-                  .filter(
-                      entry ->
-                          KosabiConfig.PROPERTY_KOSABI_STUBS_GEN_K2_PLUGIN.equals(entry.getKey()))
-                  .collect(ImmutableMap.toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)),
-              "Terminating compilation. We're done with Stubgen.",
-              compilationClasspathBuilder.build(),
-              extraParams.getShouldVerifySourceOnlyAbiConstraints(),
-              postKotlinCompilationFailureSteps.build(),
-              extraParams.getDepTrackerPlugin(),
-              stubgenOutputDir,
-              stubgenClassOutputDir,
-              kotlinCDAnalytics,
-              languageVersion));
+      // Java imports feed KSP resolution only; without KSP processors stubgen skips the javac
+      // parse and collects Java declarations alone. Same predicate as KspStepsBuilder.
+      JavacPluginParams annotationProcessorParams =
+          extraParams.getResolvedJavacOptions().getJavaAnnotationProcessorParams();
+      ImmutableList<ResolvedJavacPluginProperties> kspAnnotationProcessors =
+          KspStepsBuilder.getKspAnnotationProcessors(
+              getAnnotationProcessors(annotationProcessorParams));
+      ImmutableSortedSet<RelPath> stubgenSourceFilePaths =
+          getStubgenSourceFilePaths(sourceFilePaths);
+
+      AbsPath rokokoStubgenSo =
+          allKosabiPluginOptionPath.get(KosabiConfig.PROPERTY_ROKOKO_STUBGEN_SO);
+      if (rokokoStubgenSo != null) {
+        // Prototype engine: kotlin.stubgen_engine=rokoko. Runs rokoko stubgen
+        // in-worker through JNI instead of the kotlinc-based stubgen step;
+        // downstream zip/jar steps are unchanged.
+        steps.add(
+            new RokokoStubgenStep(
+                invokingRule,
+                rokokoStubgenSo,
+                stubgenSourceFilePaths,
+                compilationClasspathBuilder.build(),
+                stubgenOutputDir,
+                stubgenClassOutputDir,
+                reportsOutput));
+      } else {
+        steps.add(
+            new KosabiStubgenStep(
+                invokingRule,
+                outputDirectory.getPath(),
+                stubgenSourceFilePaths,
+                pathToSrcsList,
+                allClasspaths,
+                extraParams.getKotlinHomeLibraries(),
+                reportsOutput,
+                kotlinc,
+                ImmutableList.of(),
+                ImmutableList.of(VERBOSE),
+                parameters.getOutputPaths(),
+                parameters.getShouldTrackClassUsage(),
+                buckOut,
+                allKosabiPluginOptionPath.entrySet().stream()
+                    .filter(
+                        entry ->
+                            KosabiConfig.PROPERTY_KOSABI_STUBS_GEN_K2_PLUGIN.equals(entry.getKey()))
+                    .collect(ImmutableMap.toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)),
+                "Terminating compilation. We're done with Stubgen.",
+                compilationClasspathBuilder.build(),
+                extraParams.getShouldVerifySourceOnlyAbiConstraints(),
+                postKotlinCompilationFailureSteps.build(),
+                extraParams.getDepTrackerPlugin(),
+                stubgenOutputDir,
+                stubgenClassOutputDir,
+                kotlinCDAnalytics,
+                languageVersion,
+                kspAnnotationProcessors.isEmpty()));
+      }
 
       steps.add(
           new ZipIsolatedStep(

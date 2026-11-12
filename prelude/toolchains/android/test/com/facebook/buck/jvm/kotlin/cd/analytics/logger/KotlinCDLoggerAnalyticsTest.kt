@@ -12,15 +12,24 @@ package com.facebook.buck.jvm.kotlin.cd.analytics.logger
 
 import com.facebook.buck.core.filesystems.AbsPath
 import com.facebook.buck.jvm.cd.command.kotlin.LanguageVersion
+import com.facebook.buck.jvm.kotlin.cd.analytics.ActionHost
 import com.facebook.buck.jvm.kotlin.cd.analytics.ClasspathChangesParam
+import com.facebook.buck.jvm.kotlin.cd.analytics.END_SAMPLE
+import com.facebook.buck.jvm.kotlin.cd.analytics.FakeJvmProbe
 import com.facebook.buck.jvm.kotlin.cd.analytics.KotlinCDLoggingContext
 import com.facebook.buck.jvm.kotlin.cd.analytics.ModeParam
+import com.facebook.buck.jvm.kotlin.cd.analytics.START_SAMPLE
 import com.facebook.buck.jvm.kotlin.cd.analytics.StepParam
+import com.facebook.buck.jvm.kotlin.cd.analytics.WorkerKind
+import com.facebook.buck.jvm.kotlin.cd.analytics.WorkerWarmth
+import com.facebook.buck.jvm.kotlin.cd.analytics.expectedExtras
 import com.facebook.buck.jvm.kotlin.cd.analytics.logger.model.KotlinCDLogEntry
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.concurrent.Executor
+import java.util.logging.Level
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
@@ -77,6 +86,21 @@ internal class KotlinCDLoggerAnalyticsTest {
     val kotlinCDAnalytics = createFakeKotlinCDAnalytics()
 
     kotlinCDAnalytics.log(createKotlinCDLoggingContext(languageVersion = "languageVersion"))
+  }
+
+  @Test
+  fun `the host kind and the agent follow the step extras`() {
+    val kotlinCDAnalytics =
+        createFakeKotlinCDAnalytics(actionHost = ActionHost("faas", "agentcloud"))
+    val expectedEntry = createExpectedKotlinCDLogEntry(
+        extras = """{"testKey": ["testValue"], "host_kind": ["faas"], "agent": ["agentcloud"]}""",
+    )
+
+    kotlinCDAnalytics.log(
+        createKotlinCDLoggingContext(extras = mapOf("testKey" to listOf("testValue"))),
+    )
+
+    verify(kotlinCDLogger, times(1)).log(expectedEntry)
   }
 
   @Test
@@ -190,6 +214,142 @@ internal class KotlinCDLoggerAnalyticsTest {
     verify(kotlinCDLogger, times(1)).log(expectedEntry)
   }
 
+  @Test
+  fun `when a step duration is set, it is logged`() {
+    val kotlinCDAnalytics = createFakeKotlinCDAnalytics()
+    val expectedEntry = createExpectedKotlinCDLogEntry(durationMs = 1234L)
+
+    kotlinCDAnalytics.log(createKotlinCDLoggingContext(durationMs = 1234L))
+
+    verify(kotlinCDLogger, times(1)).log(expectedEntry)
+  }
+
+  @Test
+  fun `when no step duration is set, none is logged`() {
+    val kotlinCDAnalytics = createFakeKotlinCDAnalytics()
+    val expectedEntry = createExpectedKotlinCDLogEntry()
+
+    kotlinCDAnalytics.log(createKotlinCDLoggingContext())
+
+    verify(kotlinCDLogger, times(1)).log(expectedEntry)
+  }
+
+  @Test
+  fun `when an action started, its warmth extras follow the step extras`() {
+    val warmth = WorkerWarmth(FakeJvmProbe(START_SAMPLE, END_SAMPLE))
+    warmth.workerKind = WorkerKind.LOCAL_GRPC
+    val kotlinCDAnalytics = createFakeKotlinCDAnalytics(workerWarmth = warmth)
+    val expectedEntry = createExpectedKotlinCDLogEntry(
+        extras = json(listOf("testKey" to "testValue") + expectedExtras(warmth.workerId)),
+    )
+
+    kotlinCDAnalytics.startAction().use {
+      kotlinCDAnalytics.log(
+          createKotlinCDLoggingContext(extras = mapOf("testKey" to listOf("testValue"))),
+      )
+    }
+
+    verify(kotlinCDLogger, times(1)).log(expectedEntry)
+  }
+
+  @Test
+  fun `every entry of an action carries the start snapshot of the action and its own deltas`() {
+    val laterEnd = END_SAMPLE.copy(totalLoadedClasses = 7_000, threads = 25)
+    val warmth = WorkerWarmth(FakeJvmProbe(START_SAMPLE, END_SAMPLE, laterEnd))
+    warmth.workerKind = WorkerKind.LOCAL_GRPC
+    val kotlinCDAnalytics = createFakeKotlinCDAnalytics(workerWarmth = warmth)
+    val firstExtras = expectedExtras(warmth.workerId)
+    val secondExtras = firstExtras.map { (key, value) ->
+      when (key) {
+        "jvm_classes_loaded_delta" -> key to "2000"
+        "threads_delta" -> key to "5"
+        else -> key to value
+      }
+    }
+
+    kotlinCDAnalytics.startAction().use {
+      kotlinCDAnalytics.log(createKotlinCDLoggingContext(step = StepParam.KSP2))
+      kotlinCDAnalytics.log(createKotlinCDLoggingContext(step = StepParam.KOTLINC))
+    }
+
+    verify(kotlinCDLogger, times(1))
+        .log(createExpectedKotlinCDLogEntry(step = StepParam.KSP2, extras = json(firstExtras)))
+    verify(kotlinCDLogger, times(1))
+        .log(createExpectedKotlinCDLogEntry(step = StepParam.KOTLINC, extras = json(secondExtras)))
+  }
+
+  @Test
+  fun `when the JVM cannot be read at action start, the entry has no warmth extras`() {
+    val kotlinCDAnalytics = createFakeKotlinCDAnalytics(
+        workerWarmth = WorkerWarmth { throw NoClassDefFoundError("ManagementFactory") },
+    )
+
+    kotlinCDAnalytics.startAction().use { kotlinCDAnalytics.log(createKotlinCDLoggingContext()) }
+
+    verify(kotlinCDLogger, times(1)).log(createExpectedKotlinCDLogEntry())
+  }
+
+  @Test
+  fun `when the JVM cannot be read at log time, the entry has no warmth extras`() {
+    var started = false
+    val kotlinCDAnalytics = createFakeKotlinCDAnalytics(
+        workerWarmth =
+            WorkerWarmth {
+              if (started) {
+                throw UnsupportedOperationException("no thread CPU time")
+              }
+              started = true
+              START_SAMPLE
+            },
+    )
+
+    kotlinCDAnalytics.startAction().use { kotlinCDAnalytics.log(createKotlinCDLoggingContext()) }
+
+    verify(kotlinCDLogger, times(1)).log(createExpectedKotlinCDLogEntry())
+  }
+
+  @Test
+  fun `when buildUuid is null and debug logging is off, the JVM is not read`() {
+    val probe = FakeJvmProbe(START_SAMPLE, END_SAMPLE)
+    val kotlinCDAnalytics =
+        createFakeKotlinCDAnalytics(buildUuid = null, workerWarmth = WorkerWarmth(probe))
+
+    withAnalyticsLogLevel(Level.INFO) {
+      kotlinCDAnalytics.startAction().use { kotlinCDAnalytics.log(createKotlinCDLoggingContext()) }
+    }
+
+    assertEquals(emptyList<Long>(), probe.sampledThreadIds)
+    verify(kotlinCDLogger, never()).log(any())
+  }
+
+  @Test
+  fun `when buildUuid is null and debug logging is on, the JVM is read but nothing is logged`() {
+    val probe = FakeJvmProbe(START_SAMPLE, END_SAMPLE)
+    val kotlinCDAnalytics =
+        createFakeKotlinCDAnalytics(buildUuid = null, workerWarmth = WorkerWarmth(probe))
+
+    withAnalyticsLogLevel(Level.FINE) {
+      kotlinCDAnalytics.startAction().use { kotlinCDAnalytics.log(createKotlinCDLoggingContext()) }
+    }
+
+    assertEquals(2, probe.sampledThreadIds.size)
+    verify(kotlinCDLogger, never()).log(any())
+  }
+
+  private fun withAnalyticsLogLevel(level: Level, block: () -> Unit) {
+    val logger = java.util.logging.Logger.getLogger(KotlinCDLoggerAnalytics::class.java.name)
+    val previous = logger.level
+    logger.level = level
+    try {
+      block()
+    } finally {
+      logger.level = previous
+    }
+  }
+
+  private fun json(extras: List<Pair<String, String>>): String =
+      extras.joinToString(prefix = "{", postfix = "}") { (key, value) -> "\"$key\": [\"$value\"]" }
+
   private fun createKotlinCDLoggingContext(
       step: StepParam = StepParam.KOTLINC,
       languageVersion: String = DEFAULT_LANGUAGE_VERSION,
@@ -198,16 +358,20 @@ internal class KotlinCDLoggerAnalyticsTest {
       extras: Map<String, List<String>> = mapOf(),
       numKotlinTokens: Long = 0L,
       numJavaTokens: Long = 0L,
+      durationMs: Long? = null,
   ): KotlinCDLoggingContext {
     val context = KotlinCDLoggingContext(step, LanguageVersion(languageVersion), kotlincMode)
     extras.forEach { (key, extras) -> extras.forEach { item -> context.addExtras(key, item) } }
     context.numKotlinTokens = numKotlinTokens
     context.numJavaTokens = numJavaTokens
+    context.durationMs = durationMs
     return context
   }
 
   private fun createFakeKotlinCDAnalytics(
       buildUuid: String? = DEFAULT_BUILDUUID,
+      workerWarmth: WorkerWarmth = WorkerWarmth(FakeJvmProbe()),
+      actionHost: ActionHost? = null,
   ) = KotlinCDLoggerAnalytics(
       kotlinCDLogger = kotlinCDLogger,
       buildUuid = buildUuid,
@@ -217,8 +381,10 @@ internal class KotlinCDLoggerAnalyticsTest {
       numJavaFiles = NUM_JAVA_FILES,
       numKotlinFiles = NUM_KOTLIN_FILES,
       incremental = INCREMENTAL,
+      actionHost = actionHost,
       clock = clock,
       executor = directExecutor,
+      workerWarmth = workerWarmth,
   )
 
   private fun createExpectedKotlinCDLogEntry(
@@ -231,6 +397,7 @@ internal class KotlinCDLoggerAnalyticsTest {
       removedFiles: Set<String> = emptySet(),
       numKotlinTokens: Long? = null,
       numJavaTokens: Long? = null,
+      durationMs: Long? = null,
   ) = KotlinCDLogEntry(
       time = Instant.now(clock).epochSecond,
       eventTime = Instant.now(clock).epochSecond.toDouble(),
@@ -250,6 +417,7 @@ internal class KotlinCDLoggerAnalyticsTest {
       removedFiles = removedFiles,
       numKotlinTokens = numKotlinTokens,
       numJavaTokens = numJavaTokens,
+      durationMs = durationMs,
   )
 
   companion object TestParams {

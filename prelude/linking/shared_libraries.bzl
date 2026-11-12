@@ -127,6 +127,8 @@ SharedLibraryInfo = provider(
     }
 )
 
+EMPTY_SHARED_LIBRARY_INFO = SharedLibraryInfo(set = None)
+
 def get_strip_non_global_flags(cxx_toolchain: CxxToolchainInfo) -> list:
     if cxx_toolchain.strip_flags_info and cxx_toolchain.strip_flags_info.strip_non_global_flags:
         return cxx_toolchain.strip_flags_info.strip_non_global_flags
@@ -211,10 +213,23 @@ def create_shared_libraries(
 def merge_shared_libraries(actions: AnalysisActions, node: [SharedLibraries, None] = None, deps: list[SharedLibraryInfo] = []) -> SharedLibraryInfo:
     kwargs = {}
 
-    children = filter(None, [dep.set for dep in deps])
+    contributing_deps = []
+    children = []
+    for dep in deps:
+        if dep.set != None:
+            contributing_deps.append(dep)
+            children.append(dep.set)
+
+    if node == None:
+        if not children:
+            return EMPTY_SHARED_LIBRARY_INFO
+        if len(children) == 1:
+            # With no local value, one contributing dep is already the complete
+            # merged result.
+            return contributing_deps[0]
     if children:
         kwargs["children"] = children
-    if node:
+    if node != None:
         kwargs["value"] = node
 
     set = actions.tset(SharedLibrariesTSet, **kwargs) if kwargs else None
@@ -234,6 +249,9 @@ def traverse_shared_library_info(info: SharedLibraryInfo, transformation_provide
                     fallback_to_default = False
                 elif transformation_kind == TransformationKind("optimized") and LinkableFlavor("optimized") in libs.flavored_libraries:
                     libraries.append(libs.flavored_libraries[LinkableFlavor("optimized")])
+                    fallback_to_default = False
+                elif transformation_kind == TransformationKind("light_opt_exp") and LinkableFlavor("light_opt_exp") in libs.flavored_libraries:
+                    libraries.append(libs.flavored_libraries[LinkableFlavor("light_opt_exp")])
                     fallback_to_default = False
 
             if fallback_to_default:

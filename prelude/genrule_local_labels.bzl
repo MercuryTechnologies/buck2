@@ -106,6 +106,9 @@ _GENRULE_LOCAL_LABELS = set([
     "uses_manifold",
     # When run on RE produces "Cache is out of space" (excessive disk/memory)
     "re_cache_out_of_space",
+    # Reads and writes files with O_DIRECT, which tmpfs does not honor: an RE
+    # worker's working and temp directories are tmpfs
+    "uses_direct_io",
     # HHVM Post-link rules need to be local since the binary is huge.
     "hhvm_postlink",
     # Uses network access (unspecified what as of yet)
@@ -188,3 +191,9 @@ def genrule_labels_require_local(labels):
         return False
 
     return selects.apply(labels, check_labels)
+
+def resolved_genrule_labels_require_local(labels: list[str]) -> bool:
+    for label in labels:
+        if label in _GENRULE_LOCAL_LABELS:
+            return True
+    return False

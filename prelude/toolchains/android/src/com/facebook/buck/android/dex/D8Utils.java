@@ -10,13 +10,16 @@
 
 package com.facebook.buck.android.dex;
 
+import com.android.tools.r8.ArchiveProgramResourceProvider;
 import com.android.tools.r8.ByteDataView;
 import com.android.tools.r8.CompilationFailedException;
 import com.android.tools.r8.CompilationMode;
 import com.android.tools.r8.D8Command;
+import com.android.tools.r8.DexFilePerClassFileConsumer;
 import com.android.tools.r8.DexIndexedConsumer;
 import com.android.tools.r8.Diagnostic;
 import com.android.tools.r8.DiagnosticsHandler;
+import com.android.tools.r8.ProgramResourceProvider;
 import com.android.tools.r8.SyntheticInfoConsumer;
 import com.android.tools.r8.SyntheticInfoConsumerData;
 import com.android.tools.r8.graph.DexItemFactory;
@@ -46,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +57,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -70,7 +75,8 @@ public class D8Utils {
       Optional<Path> primaryDexClassNamesPath,
       Path androidJarPath,
       Collection<Path> classpathFiles,
-      Optional<Integer> minSdkVersion)
+      Optional<Integer> minSdkVersion,
+      Optional<String> desugaredLibraryConfiguration)
       throws CompilationFailedException, IOException {
     return runD8Command(
         diagnosticsHandler,
@@ -81,7 +87,8 @@ public class D8Utils {
         androidJarPath,
         classpathFiles,
         minSdkVersion,
-        OptionalInt.empty());
+        OptionalInt.empty(),
+        desugaredLibraryConfiguration);
   }
 
   public static D8Output runD8Command(
@@ -93,7 +100,8 @@ public class D8Utils {
       Path androidJarPath,
       Collection<Path> classpathFiles,
       Optional<Integer> minSdkVersion,
-      OptionalInt threadCount)
+      OptionalInt threadCount,
+      Optional<String> desugaredLibraryConfiguration)
       throws CompilationFailedException, IOException {
     return runD8Command(
         diagnosticsHandler,
@@ -105,7 +113,9 @@ public class D8Utils {
         classpathFiles,
         minSdkVersion,
         threadCount,
-        false);
+        ImmutableSet.of(),
+        Optional.empty(),
+        desugaredLibraryConfiguration);
   }
 
   public static D8Output runD8CommandWithOutputClassDescriptors(
@@ -117,7 +127,8 @@ public class D8Utils {
       Path androidJarPath,
       Collection<Path> classpathFiles,
       Optional<Integer> minSdkVersion,
-      OptionalInt threadCount)
+      OptionalInt threadCount,
+      Optional<String> desugaredLibraryConfiguration)
       throws CompilationFailedException, IOException {
     return runD8Command(
         diagnosticsHandler,
@@ -129,7 +140,35 @@ public class D8Utils {
         classpathFiles,
         minSdkVersion,
         threadCount,
-        true);
+        ImmutableSet.of(D8OutputOption.CLASS_DESCRIPTORS),
+        Optional.empty(),
+        desugaredLibraryConfiguration);
+  }
+
+  public static D8Output runD8CommandWithSelectedClasses(
+      D8DiagnosticsHandler diagnosticsHandler,
+      Path outputDexFile,
+      Iterable<Path> filesToDex,
+      Set<D8Options> options,
+      Path selectedClassNames,
+      Path androidJarPath,
+      Collection<Path> classpathFiles,
+      Optional<Integer> minSdkVersion,
+      Optional<String> desugaredLibraryConfiguration)
+      throws CompilationFailedException, IOException {
+    return runD8Command(
+        diagnosticsHandler,
+        outputDexFile,
+        filesToDex,
+        options,
+        Optional.empty(),
+        androidJarPath,
+        classpathFiles,
+        minSdkVersion,
+        OptionalInt.empty(),
+        ImmutableSet.of(),
+        Optional.of(new HashSet<>(Files.readAllLines(selectedClassNames))),
+        desugaredLibraryConfiguration);
   }
 
   private static D8Output runD8Command(
@@ -142,7 +181,9 @@ public class D8Utils {
       Collection<Path> classpathFiles,
       Optional<Integer> minSdkVersion,
       OptionalInt threadCount,
-      boolean captureOutputClassDescriptors)
+      Set<D8OutputOption> outputOptions,
+      Optional<Set<String>> selectedClasses,
+      Optional<String> desugaredLibraryConfiguration)
       throws CompilationFailedException, IOException {
     Set<Path> inputs = new HashSet<>();
     for (Path toDex : filesToDex) {
@@ -158,7 +199,15 @@ public class D8Utils {
     // D8 only outputs to dex if the output path is a directory. So we output to a temporary dir
     // and move it over to the final location
     boolean outputToDex = outputDexFile.getFileName().toString().endsWith(".dex");
-    Path output = outputToDex ? Files.createTempDirectory("buck-d8") : outputDexFile;
+    Path output = outputDexFile;
+    if (outputToDex) {
+      String scratchPath = System.getenv("BUCK_SCRATCH_PATH");
+      if (scratchPath == null || scratchPath.isEmpty()) {
+        throw new IllegalStateException(
+            "BUCK_SCRATCH_PATH environment variable must be set and non-empty");
+      }
+      output = Files.createTempDirectory(Path.of(scratchPath), "buck-d8");
+    }
 
     // Wrap the consumer that setOutput() would have installed so we can record which classes D8
     // actually wrote.
@@ -201,10 +250,10 @@ public class D8Utils {
           public void finished() {}
         };
 
+    Map<String, DexUnitInfo> dexUnits = new ConcurrentHashMap<>();
     D8Command.Builder builder =
         D8Command.builder(diagnosticsHandler)
             .setSyntheticInfoConsumer(syntheticInfoConsumer)
-            .addProgramFiles(inputs)
             .setIntermediate(options.contains(D8Options.INTERMEDIATE))
             .addLibraryFiles(androidJarPath)
             .setMode(
@@ -223,10 +272,56 @@ public class D8Utils {
                   if (threadCount.isPresent()) {
                     opt.threadCount = threadCount.getAsInt();
                   }
+                  // Verbose synthetic names: keep backport-with-forwarding helpers in a distinct
+                  // namespace so they do not collide with lambda $N ordinals across separate dex
+                  // invocations (fb4a ARFU NoSuchMethodError).
+                  try {
+                    Object desugarSpecificOptions = opt.desugarSpecificOptions();
+                    desugarSpecificOptions
+                        .getClass()
+                        .getField("enableVerboseSyntheticNames")
+                        .setBoolean(desugarSpecificOptions, true);
+                  } catch (NoSuchFieldException | IllegalAccessException ignored) {
+                  }
                 });
 
+    if (selectedClasses.isPresent()) {
+      Set<String> matchedClasses = new HashSet<>();
+      for (Path input : inputs) {
+        builder.addProgramResourceProvider(
+            createSelectedDexProvider(input, selectedClasses.get(), matchedClasses));
+      }
+      requireSelectedClasses(selectedClasses.get(), matchedClasses);
+    } else {
+      builder.addProgramFiles(inputs);
+    }
+
     OutputClassDescriptorConsumer outputClassDescriptorConsumer = null;
-    if (captureOutputClassDescriptors) {
+    if (options.contains(D8Options.FILE_PER_CLASS)) {
+      builder.setProgramConsumer(new DexFilePerClassFileConsumer.DirectoryConsumer(output));
+    } else if (options.contains(D8Options.FILE_PER_CLASS_FILE)) {
+      Preconditions.checkState(options.contains(D8Options.INTERMEDIATE));
+      Preconditions.checkState(!outputToDex && FileUtils.isArchive(output));
+      Preconditions.checkState(primaryDexClassNamesPath.isEmpty() && selectedClasses.isEmpty());
+      builder.setProgramConsumer(
+          new DexFilePerClassFileConsumer.ForwardingConsumer(
+              new DexFilePerClassFileConsumer.ArchiveConsumer(output)) {
+            @Override
+            public void accept(
+                String primaryClassDescriptor,
+                ByteDataView data,
+                Set<String> descriptors,
+                DiagnosticsHandler handler) {
+              writtenDescriptors.addAll(descriptors);
+              dexUnits.put(
+                  primaryClassDescriptor.substring(1, primaryClassDescriptor.length() - 1),
+                  new DexUnitInfo(data, descriptors));
+              super.accept(primaryClassDescriptor, data, descriptors, handler);
+            }
+          });
+      // Leave the global consumer unset: debug intermediate D8 would otherwise enable optional
+      // lambda-origin annotations. Required globals still trigger D8's missing-consumer error.
+    } else if (outputOptions.contains(D8OutputOption.CLASS_DESCRIPTORS)) {
       outputClassDescriptorConsumer = new OutputClassDescriptorConsumer(recordingConsumer);
       builder.setProgramConsumer(outputClassDescriptorConsumer);
     } else {
@@ -234,6 +329,7 @@ public class D8Utils {
     }
 
     minSdkVersion.ifPresent(builder::setMinApiLevel);
+    desugaredLibraryConfiguration.ifPresent(builder::addDesugaredLibraryConfiguration);
     if (minSdkVersion.orElse(0) <= 21) {
       // addMainDexListFiles is not supported for minSdkVersion > 21
       primaryDexClassNamesPath.ifPresent(builder::addMainDexListFiles);
@@ -259,7 +355,110 @@ public class D8Utils {
         outputClassDescriptorConsumer == null
             ? ImmutableMap.of()
             : outputClassDescriptorConsumer.getOutputClassDescriptors(),
-        syntheticToSynthesizingContext);
+        syntheticToSynthesizingContext,
+        dexUnits);
+  }
+
+  private static final String DEX_UNIT_METADATA = ".buck-dex-units.tsv";
+
+  /** Validates unit selection using metadata; the returned provider loads the dex contents. */
+  static ProgramResourceProvider createSelectedDexProvider(
+      Path archive, Set<String> selectedClasses) throws IOException {
+    Set<String> matched = new HashSet<>();
+    ProgramResourceProvider provider = createSelectedDexProvider(archive, selectedClasses, matched);
+    requireSelectedClasses(selectedClasses, matched);
+    return provider;
+  }
+
+  private static void requireSelectedClasses(Set<String> selected, Set<String> matched)
+      throws IOException {
+    // Sorting keeps missing-class diagnostics deterministic regardless of set iteration order.
+    Set<String> missing = new TreeSet<>(selected);
+    missing.removeAll(matched);
+    if (!missing.isEmpty()) {
+      throw new IOException("Selected classes have no class-owned dex unit: " + missing);
+    }
+  }
+
+  private static ProgramResourceProvider createSelectedDexProvider(
+      Path archive, Set<String> selectedClasses, Set<String> matchedClasses) throws IOException {
+    ImmutableSet.Builder<String> selectedEntries = ImmutableSet.builder();
+    try (ZipFile zip = new ZipFile(archive.toFile())) {
+      ZipEntry manifest = zip.getEntry(DEX_UNIT_METADATA);
+      if (manifest == null) {
+        throw new IOException("Missing dex unit metadata in " + archive);
+      }
+      String metadata;
+      try (InputStream stream = Objects.requireNonNull(zip.getInputStream(manifest))) {
+        metadata = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+      }
+      for (String line : metadata.split("\n")) {
+        if (line.isEmpty()) {
+          continue;
+        }
+        String[] parts = line.split("\t");
+        if (parts.length < 6) {
+          throw new IOException("Malformed dex unit metadata in " + archive + ": " + line);
+        }
+        Set<String> members = new HashSet<>();
+        for (int i = 5; i < parts.length; i++) {
+          members.add(parts[i] + ".class");
+        }
+        if (Collections.disjoint(members, selectedClasses)) {
+          continue;
+        }
+        if (!members.contains(parts[0] + ".class") || !selectedClasses.containsAll(members)) {
+          throw new IOException(
+              "Selection splits class-owned dex unit " + parts[0] + " in " + archive);
+        }
+        String name = parts[0] + ".dex";
+        ZipEntry entry = zip.getEntry(name);
+        if (entry == null) {
+          throw new IOException("Missing selected dex unit " + name + " in " + archive);
+        }
+        selectedEntries.add(name);
+        matchedClasses.addAll(members);
+      }
+    }
+    ImmutableSet<String> entries = selectedEntries.build();
+    return Objects.requireNonNull(
+        ArchiveProgramResourceProvider.fromArchive(archive, entries::contains));
+  }
+
+  static void writeDexUnitMetadata(Path archive, List<String> lines) throws IOException {
+    Path temporary = Files.createTempFile(archive.getParent(), "dex-units-", ".jar");
+    try {
+      try (ZipFile input = new ZipFile(archive.toFile());
+          CustomZipOutputStream output = ZipOutputStreams.newOutputStream(temporary)) {
+        Enumeration<? extends ZipEntry> entries = input.entries();
+        while (entries.hasMoreElements()) {
+          ZipEntry entry = entries.nextElement();
+          if (entry.getName().equals(DEX_UNIT_METADATA)) {
+            continue;
+          }
+          output.putNextEntry(new ZipEntry(entry.getName()));
+          try (InputStream stream = Objects.requireNonNull(input.getInputStream(entry))) {
+            ByteStreams.copy(stream, output);
+          }
+          output.closeEntry();
+        }
+        output.putNextEntry(new ZipEntry(DEX_UNIT_METADATA));
+        output.write(String.join("\n", lines).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        output.closeEntry();
+      }
+      ZipScrubber.scrubZip(temporary);
+      Files.move(temporary, archive, StandardCopyOption.REPLACE_EXISTING);
+    } finally {
+      Files.deleteIfExists(temporary);
+    }
+  }
+
+  static void requireSingleDexOutput(Path output) throws IOException {
+    File[] dexFiles =
+        output.toFile().listFiles((dir, name) -> Objects.requireNonNull(name).endsWith(".dex"));
+    if (dexFiles == null || dexFiles.length != 1) {
+      throw new IOException("Expected exactly one final dex in " + output);
+    }
   }
 
   private static class OutputClassDescriptorConsumer extends DexIndexedConsumer.ForwardingConsumer {
@@ -298,7 +497,7 @@ public class D8Utils {
             new BufferedInputStream(new FileInputStream(rawSecondaryDexPath.toFile()))) {
 
       ZipEntry customEntry = new ZipEntry("classes.dex");
-      if (compression.equals("xz") || compression.equals("xzs")) {
+      if (compression.equals("xzs")) {
         try (ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
           ByteStreams.copy(secondaryDexInputStream, bos);
           byte[] bytes = bos.toByteArray();
@@ -343,10 +542,10 @@ public class D8Utils {
       }
 
       long jarSize = Files.size(secondaryDexOutputJarPath);
-      if (compression.equals("xz") || compression.equals("xzs")) {
+      if (compression.equals("xzs")) {
         Preconditions.checkState(
             uncompressedSize + 120 == jarSize,
-            "For xz and xzs compression, we expect the .dex to be stored uncompressed and the "
+            "For xzs compression, we expect the .dex to be stored uncompressed and the "
                 + "overhead of the .jar itself to be 120 bytes!");
       }
 
@@ -381,11 +580,18 @@ public class D8Utils {
     }
   }
 
+  /** Thrown when D8 produced more than one DEX file where a single output was expected. */
+  static final class MultipleDexOutputException extends IllegalStateException {
+    MultipleDexOutputException(String message) {
+      super(message);
+    }
+  }
+
   /**
    * Moves a single DEX file from a D8 output directory to the final destination. When {@link
    * D8Options#FAIL_ON_MULTIPLE_DEX} is present in the options set, throws {@link
-   * IllegalStateException} if D8 produced multiple DEX files. Otherwise, silently moves the first
-   * file (sorted lexicographically).
+   * MultipleDexOutputException} if D8 produced multiple DEX files. Otherwise, silently moves the
+   * first file (sorted lexicographically).
    *
    * <p>This is package-visible for testing.
    */
@@ -400,7 +606,7 @@ public class D8Utils {
       for (File f : outputs) {
         fileList.append("\n  ").append(f.getName());
       }
-      throw new IllegalStateException(
+      throw new MultipleDexOutputException(
           "D8 produced "
               + outputs.length
               + " DEX files but only a single output was expected:"

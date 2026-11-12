@@ -16,11 +16,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -55,64 +52,6 @@ func (s shellCommander) Exec(ctx context.Context, name string, args ...string) (
 		return nil, fmt.Errorf("failed to execute command '%v', %w", cmd.Args, err)
 	}
 	return data, nil
-}
-
-var lineRe = regexp.MustCompile(`//line\s+(.+):1:1`)
-
-// Makes relative path absolute, if it is not already
-// The compiler and golang.org/x/tools handle relative paths differently
-// We have to put this hack somewhenre until it fixed
-// See https://github.com/golang/go/issues/70478
-func fixupRelPathLine(projectDir, line string) string {
-	if filepath.IsAbs(line) {
-		return line
-	}
-
-	newPath := filepath.Join(projectDir, line)
-	slog.Debug("fixed path for CGo file", "old", line, "new", newPath)
-
-	return newPath
-}
-
-// fixRePath updates lines like
-// "//line fbcode/third-party-go/vendor/github.com/aquasecurity/libbpfgo/libbpfgo.go:1:1"
-// to "//line /home/user1/fbsource/fbcode/third-party-go/vendor/github.com/aquasecurity/libbpfgo/libbpfgo.go:1:1"
-// to proper full path to local checkout
-func fixRePath(platform Platform, file string) error {
-	content, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-
-	buf := new(bytes.Buffer)
-
-	scanner := bufio.NewScanner(bytes.NewReader(content))
-	for scanner.Scan() {
-		l := scanner.Text()
-		pp := lineRe.FindStringSubmatch(l)
-		if len(pp) == 2 {
-			slog.Debug("fixing up", "file", file, "line", pp[1])
-			nl := fixupRelPathLine(platform.ProjectDir(), pp[1])
-			if nl != "" {
-				fmt.Fprintf(buf, "//line %s:1:1\n", nl)
-			} else {
-				slog.Warn("unsuccessful fixup", "line", l)
-				buf.WriteString(l + "\n")
-			}
-		} else {
-			buf.WriteString(l + "\n")
-		}
-	}
-	if err = scanner.Err(); err != nil {
-		return err
-	}
-	dst, err := os.OpenFile(file, os.O_RDWR, 0644)
-	if err != nil {
-		return err
-	}
-	defer dst.Close()
-	_, err = io.Copy(dst, buf)
-	return err
 }
 
 func (b *buckShell) run(ctx context.Context, args []string) ([]byte, error) {

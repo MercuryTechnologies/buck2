@@ -49,9 +49,41 @@ ArchiveContentsType = enum(
 Archive = record(
     archive_contents_type = field(ArchiveContentsType, default = ArchiveContentsType("normal")),
     artifact = field(Artifact),
-    # For a thin archive, this contains all the referenced .o files
+    # Object files used to create the archive.
     external_objects = field(list[Artifact], []),
+    # Inputs required when a consumer links external_objects instead of artifact.
+    hidden = field(list[Artifact], []),
+    # `hidden`, plus a thin archive's `external_objects`, as one `cmd_args` for consuming links; `hidden` stays a list because anon links serialise it artifact by artifact.
+    hidden_args = field(cmd_args | None, None),
 )
+
+# What a link of the archive has to track as inputs although they are not on
+# its command line: a thin archive is linked through its object files, a
+# virtual one through `hidden`. None when there is nothing to track. A list
+# costs one entry per artifact, a nested `cmd_args` one entry in total, so a
+# caller that already holds the objects as a `cmd_args` passes that.
+def _archive_hidden_args(
+    archive_contents_type: ArchiveContentsType, external_objects: list[Artifact], hidden: list[Artifact], object_args: cmd_args | None
+) -> cmd_args | None:
+    if archive_contents_type == ArchiveContentsType("thin"):
+        inputs = object_args if object_args != None else external_objects
+    elif archive_contents_type == ArchiveContentsType("virtual"):
+        inputs = hidden
+    else:
+        inputs = []
+    return cmd_args(hidden = inputs) if inputs else None
+
+def new_archive(
+    artifact: Artifact, archive_contents_type: str, external_objects: list[Artifact] = [], hidden: list[Artifact] = [], object_args: cmd_args | None = None
+) -> Archive:
+    contents_type = ArchiveContentsType(archive_contents_type)
+    return Archive(
+        artifact = artifact,
+        archive_contents_type = contents_type,
+        external_objects = external_objects,
+        hidden = hidden,
+        hidden_args = _archive_hidden_args(contents_type, external_objects, hidden, object_args),
+    )
 
 # The different strategies that are used to determine sharedlib/executable
 # link constituents.
@@ -140,13 +172,16 @@ FrameworksLinkable = record(
     # They get dedupped into sets as they propagate.
 )
 
-FrameworksLinkableEmpty = FrameworksLinkable()
+_EMPTY_FRAMEWORKS_LINKABLE = FrameworksLinkable()
 
 SwiftmoduleLinkable = record(
     swiftmodules = field(ArtifactTSet, ArtifactTSet()),
 )
 
-SwiftmoduleLinkableEmpty = SwiftmoduleLinkable()
+_EMPTY_SWIFTMODULE_LINKABLE = SwiftmoduleLinkable()
+
+_EMPTY_FRAMEWORKS_LINKABLE_BY_STRATEGY = {link_strategy: _EMPTY_FRAMEWORKS_LINKABLE for link_strategy in LinkStrategy}
+_EMPTY_SWIFTMODULE_LINKABLE_BY_STRATEGY = {link_strategy: _EMPTY_SWIFTMODULE_LINKABLE for link_strategy in LinkStrategy}
 
 LinkableTypes = [
     ArchiveLinkable,
@@ -292,11 +327,8 @@ def append_linkable_args(args: cmd_args, linkable: LinkableTypes):
         else:
             args.add(linkable.archive.artifact)
 
-        if linkable.archive.archive_contents_type == ArchiveContentsType("thin"):
-            # When using thin archives, object files are implicitly used as inputs
-            # to the link, so make sure track them as inputs so that they're
-            # materialized/tracked properly.
-            args.add(cmd_args(hidden = linkable.archive.external_objects))
+        if linkable.archive.hidden_args != None:
+            args.add(linkable.archive.hidden_args)
     elif isinstance(linkable, SharedLibLinkable):
         if linkable.link_without_soname:
             linkable_name = linkable.lib.basename.removeprefix("lib").split(".")[0]
@@ -322,14 +354,38 @@ def append_linkable_args(args: cmd_args, linkable: LinkableTypes):
     else:
         fail("Encountered unhandled linkable {}".format(str(linkable)))
 
+# The artifacts `append_linkable_args` puts on the link line for `value`, in
+# order: an archive, or the objects of a virtual archive; a shared library, or
+# the interface the toolchain links against instead; every object of an
+# objects linkable. Frameworks and swiftmodules contribute none. Kept next to
+# `append_linkable_args` so the two agree.
+def link_info_outputs(value: LinkInfo) -> list[Artifact]:
+    outputs = []
+    for linkable in value.linkables:
+        if isinstance(linkable, ArchiveLinkable):
+            if linkable.archive.archive_contents_type == ArchiveContentsType("virtual"):
+                outputs.extend(linkable.archive.external_objects)
+            else:
+                outputs.append(linkable.archive.artifact)
+        elif isinstance(linkable, SharedLibLinkable):
+            outputs.append(linkable.lib)
+        elif isinstance(linkable, ObjectsLinkable):
+            outputs.extend(linkable.objects or [])
+        elif isinstance(linkable, FrameworksLinkable) or isinstance(linkable, SwiftmoduleLinkable):
+            pass
+        else:
+            fail("Encountered unhandled linkable {}".format(str(linkable)))
+    return outputs
+
 LinkInfoArgumentFilter = enum(
     "all",
     "object_files_and_lazy_archives_only",
     "exclude_object_files_and_lazy_archives",
 )
 
-def link_info_to_args(value: LinkInfo, argument_type_filter: LinkInfoArgumentFilter = LinkInfoArgumentFilter("all")) -> cmd_args:
-    result = cmd_args()
+def link_info_to_args(value: LinkInfo, argument_type_filter: LinkInfoArgumentFilter = LinkInfoArgumentFilter("all"), args: cmd_args | None = None) -> cmd_args:
+    """Append selected link arguments to args, or create a new command line, and return it."""
+    result = args if args != None else cmd_args()
 
     do_pre_post_flags = argument_type_filter == LinkInfoArgumentFilter("all") or argument_type_filter == LinkInfoArgumentFilter(
         "exclude_object_files_and_lazy_archives"
@@ -359,11 +415,13 @@ def link_info_to_args(value: LinkInfo, argument_type_filter: LinkInfoArgumentFil
 def _link_info_to_tbd_creation_args(value: LinkInfo) -> cmd_args:
     result = cmd_args()
     for linkable in value.linkables:
-        if isinstance(linkable, ArchiveLinkable) and linkable.archive.external_objects:
-            for object in linkable.archive.external_objects:
-                result.add(object)
-        elif isinstance(linkable, ArchiveLinkable):
-            result.add(linkable.archive.artifact)
+        if isinstance(linkable, ArchiveLinkable):
+            if linkable.archive.external_objects:
+                for object in linkable.archive.external_objects:
+                    result.add(object)
+            else:
+                result.add(linkable.archive.artifact)
+            result.add(cmd_args(hidden = linkable.archive.hidden))
         if isinstance(linkable, ObjectsLinkable):
             for object in linkable.objects:
                 result.add(object)
@@ -382,6 +440,9 @@ LinkableFlavor = enum(
     # Provides compile outputs
     # stripped of debug symbols
     "stripped",
+    # Provides compile outputs
+    # using light_opt_exp flags from toolchain.
+    "light_opt_exp",
 )
 
 # Encapsulate all `LinkInfo`s provided by a given rule's link style.
@@ -397,6 +458,8 @@ LinkInfos = record(
     optimized = field([LinkInfo, None], None),
     # Link info for objects compiler with debug optimizations (-g2 + -O0)
     debuggable = field([LinkInfo, None], None),
+    # Link info for objects compiled with lighter/reduced optimizations (EXPERIMENTAL)
+    light_opt_exp = field([LinkInfo, None], None),
     # Link info stripped of debug symbols.
     stripped = field([LinkInfo, None], None),
 )
@@ -546,6 +609,13 @@ def wrap_link_infos(inner: LinkInfos, pre_flags: list[typing.Any] = [], post_fla
             pre_flags = pre_flags,
             post_flags = post_flags,
         ),
+        light_opt_exp = None
+        if inner.light_opt_exp == None
+        else wrap_link_info(
+            inner.light_opt_exp,
+            pre_flags = pre_flags,
+            post_flags = post_flags,
+        ),
     )
 
 def create_merged_link_info(
@@ -571,8 +641,8 @@ def create_merged_link_info(
 
     infos = {}
     external_debug_info = {}
-    frameworks = {}
-    swiftmodules = {}
+    frameworks = None
+    swiftmodules = None
 
     # We don't know how this target will be linked, so we generate the possible
     # link info given the target's preferred linkage, to be consumed by the
@@ -620,8 +690,17 @@ def create_merged_link_info(
             if value:
                 external_debug_info_children.append(value)
 
-        frameworks[link_strategy] = _merge_framework_linkables(framework_linkables)
-        swiftmodules[link_strategy] = merge_swiftmodule_linkables(ctx, swiftmodule_linkables)
+        merged_frameworks = _merge_framework_linkables(framework_linkables)
+        if merged_frameworks != _EMPTY_FRAMEWORKS_LINKABLE:
+            if frameworks == None:
+                frameworks = dict(_EMPTY_FRAMEWORKS_LINKABLE_BY_STRATEGY)
+            frameworks[link_strategy] = merged_frameworks
+
+        merged_swiftmodules = merge_swiftmodule_linkables(ctx, swiftmodule_linkables)
+        if merged_swiftmodules != _EMPTY_SWIFTMODULE_LINKABLE:
+            if swiftmodules == None:
+                swiftmodules = dict(_EMPTY_SWIFTMODULE_LINKABLE_BY_STRATEGY)
+            swiftmodules[link_strategy] = merged_swiftmodules
 
         if actual_output_style in link_infos:
             link_info = link_infos[actual_output_style]
@@ -642,8 +721,8 @@ def create_merged_link_info(
     return MergedLinkInfo(
         _infos = infos,
         _external_debug_info = external_debug_info,
-        frameworks = frameworks,
-        swiftmodules = swiftmodules,
+        frameworks = frameworks if frameworks != None else _EMPTY_FRAMEWORKS_LINKABLE_BY_STRATEGY,
+        swiftmodules = swiftmodules if swiftmodules != None else _EMPTY_SWIFTMODULE_LINKABLE_BY_STRATEGY,
     )
 
 def create_merged_link_info_for_propagation(ctx: AnalysisContext, xs: list[MergedLinkInfo]) -> MergedLinkInfo:
@@ -654,8 +733,8 @@ def create_merged_link_info_for_propagation(ctx: AnalysisContext, xs: list[Merge
     """
     merged = {}
     merged_external_debug_info = {}
-    frameworks = {}
-    swiftmodules = {}
+    frameworks = None
+    swiftmodules = None
     for link_strategy in LinkStrategy:
         merged[link_strategy] = ctx.actions.tset(
             LinkInfosTSet,
@@ -666,17 +745,26 @@ def create_merged_link_info_for_propagation(ctx: AnalysisContext, xs: list[Merge
             label = ctx.label,
             children = filter(None, [x._external_debug_info.get(link_strategy) for x in xs]),
         )
-        frameworks[link_strategy] = _merge_framework_linkables([x.frameworks[link_strategy] for x in xs])
-        swiftmodules[link_strategy] = merge_swiftmodule_linkables(ctx, [x.swiftmodules[link_strategy] for x in xs])
+        merged_frameworks = _merge_framework_linkables([x.frameworks[link_strategy] for x in xs])
+        if merged_frameworks != _EMPTY_FRAMEWORKS_LINKABLE:
+            if frameworks == None:
+                frameworks = dict(_EMPTY_FRAMEWORKS_LINKABLE_BY_STRATEGY)
+            frameworks[link_strategy] = merged_frameworks
+
+        merged_swiftmodules = merge_swiftmodule_linkables(ctx, [x.swiftmodules[link_strategy] for x in xs])
+        if merged_swiftmodules != _EMPTY_SWIFTMODULE_LINKABLE:
+            if swiftmodules == None:
+                swiftmodules = dict(_EMPTY_SWIFTMODULE_LINKABLE_BY_STRATEGY)
+            swiftmodules[link_strategy] = merged_swiftmodules
 
     return MergedLinkInfo(
         _infos = merged,
         _external_debug_info = merged_external_debug_info,
-        frameworks = frameworks,
-        swiftmodules = swiftmodules,
+        frameworks = frameworks if frameworks != None else _EMPTY_FRAMEWORKS_LINKABLE_BY_STRATEGY,
+        swiftmodules = swiftmodules if swiftmodules != None else _EMPTY_SWIFTMODULE_LINKABLE_BY_STRATEGY,
     )
 
-def get_link_info(infos: LinkInfos, prefer_stripped: bool = False, prefer_optimized: bool = False) -> LinkInfo:
+def get_link_info(infos: LinkInfos, prefer_stripped: bool = False, prefer_flavor: TransformationKind | None = None) -> LinkInfo:
     """
     Helper for getting a `LinkInfo` out of a `LinkInfos`.
     """
@@ -684,8 +772,11 @@ def get_link_info(infos: LinkInfos, prefer_stripped: bool = False, prefer_optimi
     # When requested, prefer using pre-stripped link info.
     if prefer_stripped and infos.stripped != None:
         return infos.stripped
-    if prefer_optimized and infos.optimized:
-        return infos.optimized
+
+    if prefer_flavor:
+        link_info_for_flavor = get_link_info_for_kind(infos, prefer_flavor)
+        if link_info_for_flavor:
+            return link_info_for_flavor
 
     return infos.default
 
@@ -735,7 +826,8 @@ def unpack_link_args(args: LinkArgs, link_ordering: [LinkOrdering, None] = None,
         return cmd
 
     if args.infos != None:
-        cmd.add([link_info_to_args(info) for info in args.infos])
+        for info in args.infos:
+            link_info_to_args(info, args = cmd)
         return cmd
 
     if args.flags != None:
@@ -877,8 +969,9 @@ def get_link_args_for_strategy(
                 transformation_spec_context,
                 link_infos,
                 link_infos.label,
-                prefer_stripped,
             )
+            if not link_info:
+                link_info = _get_non_transformed_info(link_infos, prefer_stripped)
             flattened_results.append(link_info)
         return LinkArgs(
             infos = flattened_results,
@@ -897,20 +990,28 @@ def _get_non_transformed_info(link_infos: LinkInfos, prefer_stripped: bool) -> L
         return link_infos.stripped or link_infos.default
     return link_infos.default
 
-def get_link_info_for_transformation(
-    transformation_spec_context: TransformationSpecContext, link_infos: LinkInfos, label: Label | None, prefer_stripped: bool
-) -> LinkInfo:
+def get_link_info_for_kind(link_infos: LinkInfos, kind: TransformationKind) -> [LinkInfo, None]:
+    """
+    The `LinkInfo` variant selected by a transformation kind, or `None` when
+    the rule builds no such variant.
+    """
+    if kind == TransformationKind("debug"):
+        return link_infos.debuggable
+    elif kind == TransformationKind("optimized"):
+        return link_infos.optimized
+    elif kind == TransformationKind("light_opt_exp"):
+        return link_infos.light_opt_exp
+    return None
+
+def get_link_info_for_transformation(transformation_spec_context: TransformationSpecContext, link_infos: LinkInfos, label: Label | None) -> LinkInfo | None:
     info = None
 
     if label:
         transformation_kind = transformation_spec_context.provider.determine_transformation(label, transformation_spec_context.graph_info)
         if transformation_kind:
-            if transformation_kind == TransformationKind("debug"):
-                info = link_infos.debuggable
-            elif transformation_kind == TransformationKind("optimized"):
-                info = link_infos.optimized
+            info = get_link_info_for_kind(link_infos, transformation_kind)
 
-    return info or _get_non_transformed_info(link_infos, prefer_stripped)
+    return info
 
 def get_lib_output_style(requested_link_strategy: LinkStrategy, preferred_linkage: Linkage, pic_behavior: PicBehavior) -> LibOutputStyle:
     """
@@ -1008,7 +1109,7 @@ def has_framework_linkable(linkables: list[[FrameworksLinkable, None]]) -> bool:
 
 def _merge_framework_linkables(linkables: list[[FrameworksLinkable, None]]) -> FrameworksLinkable:
     if not has_framework_linkable(linkables):
-        return FrameworksLinkableEmpty
+        return _EMPTY_FRAMEWORKS_LINKABLE
 
     unique_frameworks = set()
     unique_libraries = set()
@@ -1019,22 +1120,33 @@ def _merge_framework_linkables(linkables: list[[FrameworksLinkable, None]]) -> F
         unique_frameworks.update(linkable.frameworks)
         unique_libraries.update(linkable.libraries)
 
+    # Non-None inputs can still be contentless (leaf nodes pass fresh empty
+    # records rather than None); collapse to the shared empty.
+    if not unique_frameworks and not unique_libraries:
+        return _EMPTY_FRAMEWORKS_LINKABLE
+
     return FrameworksLinkable(
         frameworks = unique_frameworks,
         libraries = unique_libraries,
     )
 
 def merge_swiftmodule_linkables(ctx: AnalysisContext, linkables: list[[SwiftmoduleLinkable, None]]) -> SwiftmoduleLinkable:
-    children = [linkable.swiftmodules for linkable in linkables if linkable != None]
+    # Contentless linkables (empty inner tset) contribute nothing; dropping
+    # them here lets the all-empty and single-contributor cases share records
+    # instead of re-wrapping per node.
+    non_empty = [linkable for linkable in linkables if linkable != None and linkable.swiftmodules._tset != None]
 
-    if not children:
-        return SwiftmoduleLinkableEmpty
+    if not non_empty:
+        return _EMPTY_SWIFTMODULE_LINKABLE
+
+    if len(non_empty) == 1:
+        return non_empty[0]
 
     return SwiftmoduleLinkable(
         swiftmodules = make_artifact_tset(
             actions = ctx.actions,
             label = ctx.label,
-            children = children,
+            children = [linkable.swiftmodules for linkable in non_empty],
         )
     )
 

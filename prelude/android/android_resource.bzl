@@ -6,6 +6,10 @@
 # of this source tree. You may select, at your option, one of the
 # above-listed licenses.
 
+load("@prelude//:prelude_rule.bzl", "prelude_rule")
+load("@prelude//android:build_only_native_code.bzl", "is_build_only_native_code")
+load("@prelude//decls:common.bzl", "buck")
+load("@prelude//decls:toolchains_common.bzl", "toolchains_common")
 load("@prelude//java:java_providers.bzl", "derive_compiling_deps_wrapper", "get_global_code_info", "get_java_packaging_info")
 load("@prelude//java:java_toolchain.bzl", "JavaToolchainInfo")
 load("@prelude//utils:argfile.bzl", "argfile")
@@ -19,6 +23,7 @@ load(
     "merge_android_packageable_info",
 )
 load(":android_toolchain.bzl", "AndroidToolchainInfo")
+load(":attrs.bzl", "android_common")
 load(":r_dot_java.bzl", "get_dummy_r_dot_java")
 
 JAVA_PACKAGE_FILENAME = "java_package.txt"
@@ -33,8 +38,14 @@ def _convert_to_artifact_dir(ctx: AnalysisContext, attr: [Dependency, dict, Arti
         return attr
 
 def android_resource_impl(ctx: AnalysisContext) -> list[Provider]:
+    view_binding_generator = ctx.attrs._android_toolchain[AndroidToolchainInfo].view_binding_generator
     if ctx.attrs._build_only_native_code:
-        return [DefaultInfo()]
+        if not view_binding_generator:
+            return [DefaultInfo()]
+
+        # An `android_library` with `[view_binding]` in its `srcs` needs it even when it builds no Java.
+        unused = ctx.actions.write("view_binding.src.zip", [], has_content_based_path = False)
+        return [DefaultInfo(sub_targets = {"view_binding": [DefaultInfo(default_output = unused)]})]
 
     sub_targets = {}
     providers = []
@@ -43,6 +54,10 @@ def android_resource_impl(ctx: AnalysisContext) -> list[Provider]:
     res = _convert_to_artifact_dir(ctx, ctx.attrs.res, "res")
     asset = _convert_to_artifact_dir(ctx, ctx.attrs.assets, "assets")
     assets = [asset] if asset else []
+    unused_resource_dep_validation_has_non_xml_resources = ctx.attrs.unused_resource_dep_validation_has_non_xml_resources
+    if unused_resource_dep_validation_has_non_xml_resources == None:
+        unused_resource_dep_validation_has_non_xml_resources = ctx.attrs.res != None
+    unused_resource_dep_validation_has_non_xml_resources = unused_resource_dep_validation_has_non_xml_resources or bool(assets) or ctx.attrs.manifest != None
 
     if res:
         aapt2_compile_output = aapt2_compile(ctx, res, ctx.attrs._android_toolchain[AndroidToolchainInfo])
@@ -53,6 +68,17 @@ def android_resource_impl(ctx: AnalysisContext) -> list[Provider]:
         default_output = r_dot_txt_output
 
         r_dot_java_package = _get_package(ctx, ctx.attrs.package, ctx.attrs.manifest)
+        if view_binding_generator:
+            sub_targets["view_binding"] = [
+                DefaultInfo(
+                    default_output = _generate_view_binding(
+                        ctx,
+                        view_binding_generator[RunInfo],
+                        res,
+                        r_dot_java_package,
+                    )
+                )
+            ]
         resource_info = AndroidResourceInfo(
             raw_target = ctx.label.raw_target(),
             aapt2_compile_output = aapt2_compile_output,
@@ -63,8 +89,10 @@ def android_resource_impl(ctx: AnalysisContext) -> list[Provider]:
             specified_r_dot_java_package = ctx.attrs.package,
             r_dot_java_package = r_dot_java_package,
             res = res,
+            source_res = ctx.attrs.project_res,
             res_priority = RESOURCE_PRIORITY_NORMAL,
             text_symbols = r_dot_txt_output,
+            unused_resource_dep_validation_has_non_xml_resources = unused_resource_dep_validation_has_non_xml_resources,
         )
     else:
         resource_info = AndroidResourceInfo(
@@ -77,8 +105,10 @@ def android_resource_impl(ctx: AnalysisContext) -> list[Provider]:
             specified_r_dot_java_package = None,
             r_dot_java_package = None,
             res = None,
+            source_res = ctx.attrs.project_res,
             res_priority = RESOURCE_PRIORITY_NORMAL,
             text_symbols = None,
+            unused_resource_dep_validation_has_non_xml_resources = unused_resource_dep_validation_has_non_xml_resources,
         )
     providers.append(resource_info)
     providers.append(merge_android_packageable_info(ctx.label, ctx.actions, ctx.attrs.deps, manifest = ctx.attrs.manifest, resource_info = resource_info))
@@ -91,7 +121,6 @@ def android_resource_impl(ctx: AnalysisContext) -> list[Provider]:
             ctx,
             android_toolchain.merge_android_resources[RunInfo],
             [resource_info],
-            None,
         )
         android_resource_r_dot_info = AndroidResourceRDotInfo(
             dummy_r_dot_java = dummy_r_dot_java_info.library_output.abi,
@@ -132,6 +161,15 @@ def aapt2_compile(
     ctx.actions.run(cmd_args(aapt2_command), category = "aapt2_compile", identifier = identifier, allow_cache_upload = True)
 
     return aapt2_output
+
+def _generate_view_binding(ctx: AnalysisContext, generator: RunInfo, res: Artifact, r_dot_java_package: Artifact) -> Artifact:
+    output = ctx.actions.declare_output("view_binding.src.zip", has_content_based_path = True)
+    cmd = cmd_args(generator, "--res", res, "--package-file", r_dot_java_package, "--output", output.as_output())
+    for resource_info in _get_dep_resource_infos(ctx.attrs.deps):
+        if resource_info.res:
+            cmd.add("--dep", resource_info.r_dot_java_package, resource_info.res)
+    ctx.actions.run(cmd, category = "view_binding")
+    return output
 
 def _get_package(ctx: AnalysisContext, package: [str, None], manifest: Artifact | None) -> Artifact:
     if package:
@@ -176,6 +214,17 @@ def get_text_symbols(ctx: AnalysisContext, res: Artifact, deps: list[Dependency]
 
     return text_symbols
 
+def _get_dep_resource_infos(deps: list[Dependency]) -> list[AndroidResourceInfo]:
+    resource_infos = []
+    for dep in deps:
+        android_resource_info = dep.get(AndroidResourceInfo)
+        exported_android_resource_info = dep.get(ExportedAndroidResourceInfo)
+        if android_resource_info:
+            resource_infos.append(android_resource_info)
+        if exported_android_resource_info:
+            resource_infos += exported_android_resource_info.resource_infos
+    return dedupe(resource_infos)
+
 def _get_dep_symbols(deps: list[Dependency]) -> list[Artifact]:
     dep_symbols = []
     for dep in deps:
@@ -192,3 +241,150 @@ def _get_dep_symbols(deps: list[Dependency]) -> list[Artifact]:
             dep_symbols += [resource_info.text_symbols for resource_info in exported_android_resource_info.resource_infos if resource_info.text_symbols]
 
     return dedupe(dep_symbols)
+
+android_resource = prelude_rule(
+    name = "android_resource",
+    impl = android_resource_impl,
+    docs = """
+        An `android_resource()` rule is used to bundle Android resources
+        that are traditionally stored in `res` and `assets` directories.
+
+        The output of an `android_resource()` is an `R.txt` file
+        generated via `aapt --output-text-symbols`.
+
+        With the open-source Android toolchain, the `[view_binding]` sub-target is a
+        `.src.zip` of the resources' view binding classes, as the Android Gradle plugin
+        generates them with `viewBinding` enabled: `<package>.databinding.<Layout>Binding`
+        for each layout. Put it in the `srcs` of the `android_library` that uses them, which
+        also needs `androidx.viewbinding:viewbinding` 7.1 or later in its `exported_deps`
+        (or its `deps`, when no dependent uses the classes). An
+        `<include>` can name the layouts of these resources and of their `deps`.
+    """,
+    examples = """
+        Most of the time, an `android_resource` rule defines only `name`, `res`, and `package`. By convention,
+        such simple rules are often named `res`:
+
+        ```
+        android_resource(
+          name = 'res',
+          res = subdir_glob([('res', '**')]),
+          package = 'com.example',
+        )
+        ```
+    """,
+    further = None,
+    attrs = (
+        # @unsorted-dict-items
+        {
+            "res": attrs.option(
+                attrs.one_of(attrs.source(), attrs.dict(key = attrs.string(), value = attrs.source(), sorted = True)),
+                default = None,
+                doc = """
+                A dictionary mapping relative resource paths to either
+                 the resource files or the build targets that generate them.
+                 The `subdir_glob` function
+                 can be used to generate dictionaries based on a directory structure of files checked
+                 into the repository. Alternatively, this can be a path to a directory containing
+                 Android resources, although this option is deprecated and might be removed in the future.
+            """,
+            ),
+            "unused_resource_dep_validation_has_non_xml_resources": attrs.option(attrs.bool(), default = None),
+            "package": attrs.option(
+                attrs.string(),
+                default = None,
+                doc = """
+                Java package for the `R.java` file that will be generated for these
+                 resources.
+            """,
+            ),
+            "assets": attrs.option(
+                attrs.one_of(attrs.source(), attrs.dict(key = attrs.string(), value = attrs.source(), sorted = True)),
+                default = None,
+                doc = """
+                A dictionary mapping relative asset paths to either
+                 the asset files or the build targets that generate them.
+                 The `subdir_glob` function
+                 can be used to generate dictionaries based on a directory structure of files checked
+                 into the repository. Alternatively, this can be a path to a directory containing
+                 Android assets, although this option is deprecated and might be removed in the future.
+            """,
+            ),
+            "project_res": attrs.option(
+                attrs.source(),
+                default = None,
+                doc = """
+                A directory containing resources to be used for project generation.
+                 If not provided, defaults to whatever the build uses.
+            """,
+            ),
+            "project_assets": attrs.option(
+                attrs.source(),
+                default = None,
+                doc = """
+                A directory containing assets to be used for project generation.
+                 If not provided, defaults to whatever the build uses.
+            """,
+            ),
+        }
+        | android_common.manifest_arg()
+        | buck.licenses_arg()
+        | buck.labels_arg()
+        | buck.contacts_arg()
+        | {
+            "allowlisted_locales": attrs.option(attrs.set(attrs.string(), sorted = False), default = None),
+            "assets": attrs.option(
+                attrs.one_of(attrs.source(allow_directory = True), attrs.dict(key = attrs.string(), value = attrs.source(), sorted = True)),
+                default = None,
+                doc = """
+                A dictionary mapping relative asset paths to either
+                 the asset files or the build targets that generate them.
+                 The `subdir_glob` function
+                 can be used to generate dictionaries based on a directory structure of files checked
+                 into the repository. Alternatively, this can be a path to a directory containing
+                 Android assets, although this option is deprecated and might be removed in the future.
+            """,
+            ),
+            "deps": attrs.list(
+                attrs.dep(),
+                default = [],
+                doc = """
+                Other `android_resource` rules to include via `-S` when
+                 running `aapt`.
+            """,
+            ),
+            "has_whitelisted_strings": attrs.bool(default = False),
+            "project_assets": attrs.option(
+                attrs.source(allow_directory = True),
+                default = None,
+                doc = """
+                A directory containing assets to be used for project generation.
+                 If not provided, defaults to whatever the build uses.
+            """,
+            ),
+            "project_res": attrs.option(
+                attrs.source(allow_directory = True),
+                default = None,
+                doc = """
+                A directory containing resources to be used for project generation.
+                 If not provided, defaults to whatever the build uses.
+            """,
+            ),
+            "res": attrs.option(
+                attrs.one_of(attrs.source(allow_directory = True), attrs.dict(key = attrs.string(), value = attrs.source(), sorted = True)),
+                default = None,
+                doc = """
+                A dictionary mapping relative resource paths to either
+                 the resource files or the build targets that generate them.
+                 The `subdir_glob` function
+                 can be used to generate dictionaries based on a directory structure of files checked
+                 into the repository. Alternatively, this can be a path to a directory containing
+                 Android resources, although this option is deprecated and might be removed in the future.
+            """,
+            ),
+            "_android_toolchain": toolchains_common.android(),
+            "_build_only_native_code": attrs.default_only(attrs.bool(default = is_build_only_native_code())),
+            "_is_building_android_binary": attrs.default_only(attrs.bool(default = False)),
+            "_java_toolchain": toolchains_common.java_for_android(),
+        }
+    ),
+)

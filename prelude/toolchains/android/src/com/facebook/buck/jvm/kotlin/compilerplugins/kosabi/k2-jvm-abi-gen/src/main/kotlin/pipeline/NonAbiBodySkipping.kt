@@ -1,0 +1,438 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is dual-licensed under either the MIT license found in the
+ * LICENSE-MIT file in the root directory of this source tree or the Apache
+ * License, Version 2.0 found in the LICENSE-APACHE file in the root directory
+ * of this source tree. You may select, at your option, one of the
+ * above-listed licenses.
+ */
+
+@file:Suppress("PackageLocationMismatch")
+@file:OptIn(org.jetbrains.kotlin.fir.declarations.DirectDeclarationsAccess::class)
+
+package com.facebook
+
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.emptiedBodyHadEnumWhens
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.emptiedBodyHadLocalClasses
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.emptiedBodyHadLocalDelegatedProperties
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.emptiedBodyHadLocalFunctions
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.hasEnumWhenShapes
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.hasLocalClassShapes
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.hasLocalDelegatedPropertyShapes
+import com.facebook.buck.jvm.kotlin.compilerplugins.common.hasLocalFunctionShapes
+import java.util.IdentityHashMap
+import org.jetbrains.kotlin.builtins.StandardNames
+import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.FirElementWithResolveState
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.SessionConfiguration
+import org.jetbrains.kotlin.fir.declarations.FirAnonymousInitializer
+import org.jetbrains.kotlin.fir.declarations.FirCallableDeclaration
+import org.jetbrains.kotlin.fir.declarations.FirClass
+import org.jetbrains.kotlin.fir.declarations.FirConstructor
+import org.jetbrains.kotlin.fir.declarations.FirDeclaration
+import org.jetbrains.kotlin.fir.declarations.FirFile
+import org.jetbrains.kotlin.fir.declarations.FirFunction
+import org.jetbrains.kotlin.fir.declarations.FirProperty
+import org.jetbrains.kotlin.fir.declarations.FirRegularClass
+import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
+import org.jetbrains.kotlin.fir.declarations.utils.effectiveVisibility
+import org.jetbrains.kotlin.fir.declarations.utils.isInline
+import org.jetbrains.kotlin.fir.expressions.FirBlock
+import org.jetbrains.kotlin.fir.expressions.FirQualifiedAccessExpression
+import org.jetbrains.kotlin.fir.expressions.builder.buildEmptyExpressionBlock
+import org.jetbrains.kotlin.fir.references.FirNamedReference
+import org.jetbrains.kotlin.fir.references.FirResolvedNamedReference
+import org.jetbrains.kotlin.fir.resolve.ResolutionMode
+import org.jetbrains.kotlin.fir.resolve.ScopeSession
+import org.jetbrains.kotlin.fir.resolve.transformers.FirGlobalResolveProcessor
+import org.jetbrains.kotlin.fir.resolve.transformers.FirTransformerBasedResolveProcessor
+import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculator
+import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculatorForFullBodyResolve
+import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirBodyResolveTransformer
+import org.jetbrains.kotlin.fir.resolve.transformers.createAllCompilerResolveProcessors
+import org.jetbrains.kotlin.fir.resolve.transformers.createCompilerProcessorByPhase
+import org.jetbrains.kotlin.fir.scopes.CallableCopyTypeCalculator
+import org.jetbrains.kotlin.fir.symbols.FirLazyDeclarationResolver
+import org.jetbrains.kotlin.fir.symbols.SymbolInternals
+import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
+import org.jetbrains.kotlin.fir.types.FirImplicitTypeRef
+import org.jetbrains.kotlin.fir.types.FirResolvedTypeRef
+import org.jetbrains.kotlin.fir.types.hasResolvedType
+import org.jetbrains.kotlin.fir.unwrapFakeOverrides
+import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
+import org.jetbrains.kotlin.fir.withFileAnalysisExceptionWrapping
+
+/**
+ * Runs every compiler resolve phase over [firFiles], like `FirSession.runResolution`, but empties
+ * the bodies that source-only ABI generation never reads before `BODY_RESOLVE` runs.
+ *
+ * Kosabi converts FIR to IR with `SKIP_BODIES`: fir2ir replaces each function, accessor,
+ * constructor and anonymous-initializer body with a placeholder, and the IR stripper replaces the
+ * placeholder with a stub. The resolved FIR of those bodies is never read, yet resolving it was
+ * most of the frontend's time.
+ *
+ * The phases before `BODY_RESOLVE` already resolve everything the ABI needs from a declaration: its
+ * signature, an implicit return type (whose body that phase resolves), a const initializer,
+ * contracts and header annotation arguments. After them, only the bodies of inline functions and
+ * inline accessors are still read ([InlineBodyStage] keeps some of them), so those are left alone,
+ * as is every body that is already resolved. A non-inline function with a later same-named inline
+ * candidate also keeps its body: the numbering check reads its calls (transitively inlined shapes),
+ * and the resolution cost is one body per overload set. Property initializers, delegated properties
+ * (with their accessors), accessors that use `field`, and default values keep their normal
+ * resolution. Local declarations live inside bodies and are not visited.
+ *
+ * In a class (or file) where an inline body has a `when` that may read the class's `$WhenMappings`
+ * class, the functions and accessors with such a `when` keep their bodies too: [InlineBodyStage]
+ * replays the order in which the full compile meets their enums and entries (see
+ * `InlineBodyKeepability`).
+ *
+ * Compose ABI emulation is the exception: the applier inference reads composable bodies, so callers
+ * leave skipping off while `ENABLE_COMPOSE_ABI_EMULATION` is set.
+ */
+internal fun FirSession.runResolutionSkippingNonAbiBodies(
+    firFiles: List<FirFile>,
+    deferred: Set<String> = emptySet(),
+    scopeSession: ScopeSession = ScopeSession(),
+    bodyReturnTypeCalculator: ReturnTypeCalculator? = null,
+): Pair<ScopeSession, List<FirFile>> {
+  for (processor in createAllCompilerResolveProcessors(this, scopeSession)) {
+    val files =
+        if (processor.phase in DEFERRED_PHASES && deferred.isNotEmpty()) {
+          firFiles.filter { it.sourceFile?.path !in deferred }
+        } else {
+          firFiles
+        }
+    if (processor.phase == FirResolvePhase.BODY_RESOLVE) {
+      for (file in files) {
+        emptyNonAbiBodies(file.declarations)
+      }
+    }
+    processor.beforePhase()
+    try {
+      if (processor.phase == FirResolvePhase.BODY_RESOLVE && bodyReturnTypeCalculator != null) {
+        resolveBodies(files, scopeSession, bodyReturnTypeCalculator)
+        continue
+      }
+      when (processor) {
+        is FirTransformerBasedResolveProcessor ->
+            for (file in files) {
+              withFileAnalysisExceptionWrapping(file) { processor.processFile(file) }
+            }
+        is FirGlobalResolveProcessor -> processor.process(files)
+      }
+    } finally {
+      processor.afterPhase()
+    }
+  }
+  return scopeSession to firFiles
+}
+
+/**
+ * `BODY_RESOLVE` as the compiler runs it, but with [returnTypeCalculator]: the compiler's own
+ * calculator expects every implicit type to be resolved by then, which is not true of the files
+ * that [DeferredResolution] holds back.
+ */
+private fun FirSession.resolveBodies(
+    files: List<FirFile>,
+    scopeSession: ScopeSession,
+    returnTypeCalculator: ReturnTypeCalculator,
+) {
+  val transformer = FirBodyResolveTransformer(
+      this,
+      FirResolvePhase.BODY_RESOLVE,
+      implicitTypeOnly = false,
+      scopeSession = scopeSession,
+      returnTypeCalculator = returnTypeCalculator,
+  )
+  for (file in files) {
+    withFileAnalysisExceptionWrapping(file) {
+      file.transform<FirFile, ResolutionMode>(transformer, ResolutionMode.ContextIndependent)
+    }
+  }
+}
+
+/** The phases that [runResolutionSkippingNonAbiBodies] leaves to [DeferredResolution]. */
+private val DEFERRED_PHASES =
+    setOf(FirResolvePhase.IMPLICIT_TYPES_BODY_RESOLVE, FirResolvePhase.BODY_RESOLVE)
+
+/**
+ * The files that [runResolutionSkippingNonAbiBodies] resolves without its [DEFERRED_PHASES]. The
+ * implicit types of a file are resolved when another file reads one of them (through
+ * [lazyResolver], which this installs as the session's lazy declaration resolver; the compiler's
+ * own resolver does nothing); [resolve] runs every deferred phase on the files needed whole.
+ */
+internal class DeferredResolution(
+    private val session: FirSession,
+    private val scopeSession: ScopeSession,
+    files: List<FirFile>,
+) {
+  private val pendingImplicitTypes: MutableMap<String, FirFile> = LinkedHashMap()
+  private val pendingBodies: MutableMap<String, FirFile> = LinkedHashMap()
+  private val fileOf: MutableMap<FirDeclaration, String> = IdentityHashMap()
+
+  init {
+    for (file in files) {
+      val path = file.sourceFile?.path ?: continue
+      pendingImplicitTypes[path] = file
+      pendingBodies[path] = file
+      index(file.declarations, path)
+    }
+  }
+
+  private fun index(declarations: List<FirDeclaration>, path: String) {
+    for (declaration in declarations) {
+      fileOf[declaration] = path
+      when (declaration) {
+        is FirRegularClass -> index(declaration.declarations, path)
+        is FirProperty -> {
+          declaration.getter?.let { fileOf[it] = path }
+          declaration.setter?.let { fileOf[it] = path }
+          declaration.backingField?.let { fileOf[it] = path }
+        }
+        else -> {}
+      }
+    }
+  }
+
+  @OptIn(SessionConfiguration::class)
+  fun install() {
+    session.register(FirLazyDeclarationResolver::class, lazyResolver)
+  }
+
+  private val lazyResolver =
+      object : FirLazyDeclarationResolverCompat() {
+        override fun startResolvingPhase(phase: FirResolvePhase) {}
+
+        override fun finishResolvingPhase(phase: FirResolvePhase) {}
+
+        override fun lazyResolveToPhase(
+            element: FirElementWithResolveState,
+            toPhase: FirResolvePhase,
+        ) {
+          if (toPhase < FirResolvePhase.IMPLICIT_TYPES_BODY_RESOLVE && !resolveWholeOnRead) return
+          val path = (element as? FirDeclaration)?.let { fileOf[it] } ?: return
+          if (toPhase >= FirResolvePhase.BODY_RESOLVE || resolveWholeOnRead) {
+            resolve(listOf(path))
+          } else {
+            resolveImplicitTypes(path)
+          }
+        }
+
+        override fun lazyResolveToPhaseWithCallableMembers(
+            clazz: FirClass,
+            toPhase: FirResolvePhase,
+        ) {
+          lazyResolveToPhase(clazz, toPhase)
+        }
+
+        override fun lazyResolveToPhaseRecursively(
+            element: FirElementWithResolveState,
+            toPhase: FirResolvePhase,
+        ) {
+          lazyResolveToPhase(element, toPhase)
+        }
+      }
+
+  /** Resolves a deferred implicit type when a body reads it. */
+  val returnTypeCalculator: ReturnTypeCalculator =
+      object : ReturnTypeCalculator() {
+        private val delegate = ReturnTypeCalculatorForFullBodyResolve.Default
+
+        override val callableCopyTypeCalculator: CallableCopyTypeCalculator
+          get() = delegate.callableCopyTypeCalculator
+
+        override fun tryCalculateReturnTypeOrNull(
+            declaration: FirCallableDeclaration,
+        ): FirResolvedTypeRef? {
+          if (declaration.returnTypeRef is FirImplicitTypeRef) {
+            fileOf[declaration.unwrapFakeOverrides()]?.let(::resolveImplicitTypes)
+          }
+          return delegate.tryCalculateReturnTypeOrNull(declaration)
+        }
+      }
+
+  private fun resolveImplicitTypes(path: String) {
+    val file = pendingImplicitTypes.remove(path) ?: return
+    run(listOf(file), FirResolvePhase.IMPLICIT_TYPES_BODY_RESOLVE)
+  }
+
+  /**
+   * Once set (before fir2ir), any lazy resolution of a deferred declaration resolves its file
+   * whole: fir2ir reads the bodies of the declarations it converts, such as property initializers.
+   */
+  var resolveWholeOnRead = false
+
+  /**
+   * Runs on each file [resolve] resolves whole once [resolveWholeOnRead] is set (fir2ir reads it).
+   */
+  var onResolvedWhole: (FirFile) -> Unit = {}
+
+  /** Whether the file at [path] is not resolved whole: fir2ir does not convert it. */
+  fun isPending(path: String?): Boolean = path in pendingBodies
+
+  /** Resolves the implicit types of the deferred declarations that [function] reads. */
+  @OptIn(SymbolInternals::class)
+  fun resolveImplicitTypesReadBy(function: FirFunction) {
+    if (pendingImplicitTypes.isEmpty()) return
+    function.accept(
+        object : FirVisitorVoid() {
+          override fun visitElement(element: FirElement) {
+            if (element is FirQualifiedAccessExpression) {
+              val symbol =
+                  (element.calleeReference as? FirResolvedNamedReference)?.resolvedSymbol
+                      as? FirCallableSymbol<*>
+              symbol?.unwrapFakeOverrides()?.fir?.let { fileOf[it] }?.let(::resolveImplicitTypes)
+            }
+            element.acceptChildren(this)
+          }
+        },
+    )
+  }
+
+  /** Runs the deferred phases on the files at [paths]. */
+  fun resolve(paths: Collection<String>) {
+    paths.forEach(::resolveImplicitTypes)
+    val files = paths.mapNotNull { pendingBodies.remove(it) }
+    if (files.isEmpty()) return
+    files.forEach { emptyNonAbiBodies(it.declarations) }
+    session.resolveBodies(files, scopeSession, returnTypeCalculator)
+    if (resolveWholeOnRead) files.forEach(onResolvedWhole)
+  }
+
+  private fun run(files: List<FirFile>, phase: FirResolvePhase) {
+    val processor = phase.createCompilerProcessorByPhase(session, scopeSession)
+    processor.beforePhase()
+    try {
+      when (processor) {
+        is FirTransformerBasedResolveProcessor ->
+            for (file in files) {
+              withFileAnalysisExceptionWrapping(file) { processor.processFile(file) }
+            }
+        is FirGlobalResolveProcessor -> processor.process(files)
+      }
+    } finally {
+      processor.afterPhase()
+    }
+  }
+}
+
+private fun emptyNonAbiBodies(declarations: List<FirDeclaration>) {
+  val keepEnumWhens = declarations.any { it.isInlineWithEnumWhens() }
+  for ((index, declaration) in declarations.withIndex()) {
+    when (declaration) {
+      is FirRegularClass -> emptyNonAbiBodies(declaration.declarations)
+      is FirFunction ->
+          if (
+              !declaration.isInline &&
+                  !hasLaterSameNamedInlineCandidate(declarations, index, declaration)
+          ) {
+            declaration.emptyUnresolvedBody(keepEnumWhens)
+          }
+      is FirProperty ->
+          // A delegated property's accessors call `getValue`/`setValue`, and body resolution
+          // infers the delegate's type from those calls, so they keep their bodies. So do the
+          // accessors of a property when one of them uses `field`: resolving that use sets
+          // `isReferredViaField`, which decides whether a property with custom accessors gets a
+          // backing field (`FirProperty.hasBackingField`).
+          if (
+              !declaration.isInline &&
+                  declaration.delegate == null &&
+                  !declaration.getter?.body.mentionsField() &&
+                  !declaration.setter?.body.mentionsField()
+          ) {
+            declaration.getter?.takeUnless { it.isInline }?.emptyUnresolvedBody(keepEnumWhens)
+            declaration.setter?.takeUnless { it.isInline }?.emptyUnresolvedBody(keepEnumWhens)
+          }
+      is FirAnonymousInitializer ->
+          if (declaration.body.isUnresolved()) {
+            if (hasLocalClassShapes(declaration.body!!)) {
+              declaration.emptiedBodyHadLocalClasses = true
+            }
+            if (hasEnumWhenShapes(declaration.body!!)) declaration.emptiedBodyHadEnumWhens = true
+            if (hasLocalDelegatedPropertyShapes(declaration.body!!)) {
+              declaration.emptiedBodyHadLocalDelegatedProperties = true
+            }
+            declaration.replaceBody(buildEmptyExpressionBlock())
+          }
+      else -> {}
+    }
+  }
+}
+
+/**
+ * Whether emptying [declaration]'s body would blind a later keepability check: a later
+ * same-container declaration with the same name is an inline keepability candidate, whose local
+ * class numbering depends on the calls this body makes (see InlineBodyKeepability).
+ */
+private fun hasLaterSameNamedInlineCandidate(
+    declarations: List<FirDeclaration>,
+    index: Int,
+    declaration: FirFunction,
+): Boolean {
+  val name = (declaration.symbol as? FirNamedFunctionSymbol)?.name ?: return false
+  for (i in index + 1 until declarations.size) {
+    val later = declarations[i]
+    if (
+        later is FirFunction &&
+            (later.symbol as? FirNamedFunctionSymbol)?.name == name &&
+            later.isInline &&
+            !later.effectiveVisibility.privateApi
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+private fun FirDeclaration.isInlineWithEnumWhens(): Boolean =
+    when (this) {
+      is FirFunction -> isInline && body?.let(::hasEnumWhenShapes) == true
+      is FirProperty ->
+          listOfNotNull(getter, setter).any {
+            it.isInline && it.body?.let(::hasEnumWhenShapes) == true
+          }
+      else -> false
+    }
+
+private fun FirFunction.emptyUnresolvedBody(keepEnumWhens: Boolean) {
+  val body = body
+  if (body.isUnresolved()) {
+    if (keepEnumWhens && this !is FirConstructor && hasEnumWhenShapes(body!!)) return
+    // The JVM backend numbers local classes per enclosing name, so a kept inline body's local
+    // classes depend on those of an earlier same-named declaration (see InlineBodyKeepability).
+    if (hasLocalClassShapes(body!!)) emptiedBodyHadLocalClasses = true
+    // A kept inline body's `when` over an enum shares the class's `$WhenMappings` tables with the
+    // `when`s of every other body of the class (see InlineBodyKeepability).
+    if (hasEnumWhenShapes(body)) emptiedBodyHadEnumWhens = true
+    // A kept inline body's local delegated properties are numbered with the local functions of an
+    // earlier same-named declaration, and with every local delegated property of the class (see
+    // InlineBodyKeepability).
+    if (hasLocalFunctionShapes(body)) emptiedBodyHadLocalFunctions = true
+    if (hasLocalDelegatedPropertyShapes(body)) emptiedBodyHadLocalDelegatedProperties = true
+    replaceBody(buildEmptyExpressionBlock())
+  }
+}
+
+private fun FirBlock?.isUnresolved(): Boolean = this != null && !hasResolvedType
+
+/** Whether this body names `field` anywhere, which inside an accessor is its backing field. */
+private fun FirBlock?.mentionsField(): Boolean {
+  if (this == null) return false
+  var found = false
+  accept(
+      object : FirVisitorVoid() {
+        override fun visitElement(element: FirElement) {
+          if (found) return
+          if (element is FirNamedReference && element.name == StandardNames.BACKING_FIELD) {
+            found = true
+          } else {
+            element.acceptChildren(this)
+          }
+        }
+      },
+  )
+  return found
+}

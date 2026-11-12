@@ -14,6 +14,9 @@ import com.facebook.buck.core.util.log.Logger;
 import com.facebook.buck.jvm.cd.CompilerDaemonLoggerUtil;
 import com.facebook.buck.jvm.cd.CompilerDaemonRunner;
 import com.facebook.buck.jvm.cd.ErrorInterceptor;
+import com.facebook.buck.jvm.kotlin.cd.analytics.WorkerKind;
+import com.facebook.buck.jvm.kotlin.cd.analytics.WorkerWarmth;
+import com.facebook.infer.annotation.Nullsafe;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.util.logging.Level;
@@ -23,15 +26,18 @@ import java.util.logging.Level;
  *
  * <p>This provides a simple executable that can run any of the kotlincd actions.
  */
+@Nullsafe(Nullsafe.Mode.LOCAL)
 public class KotlinCDMain {
   private static final String LOG_PATH = "buck-out/v2/kotlincd";
 
   /** Main entrypoint of KotlinCD worker tool. */
   public static void main(String[] args) throws IOException {
     try {
+      WorkerWarmth.CURRENT.mainStarted(WorkerKind.ONESHOT);
       CompilerDaemonLoggerUtil.setDefaultLogger("kotlincd_worker", LOG_PATH);
       CompilerDaemonLoggerUtil.setConsoleHandlerLogLevelTo(Level.WARNING);
       KotlinCDCommand command = new KotlinCDCommand(args, ImmutableMap.copyOf(System.getenv()));
+      WorkerWarmth.CURRENT.requestParsed();
       Logger logger = Logger.get(KotlinCDMain.class.getName());
       logger.info(String.format("Starting KotlinCDWorkerTool %s", command));
       System.setErr(new ErrorInterceptor());

@@ -1,0 +1,238 @@
+# Kosabi Gradle plugin
+
+Gradle plugins that bring Kosabi source-only ABIs to Gradle builds of Kotlin JVM projects, as Buck
+uses them: each module publishes a Kosabi ABI (built from its sources and external jars, with stubs
+for sibling declarations) as a secondary variant of `apiElements`, and consumers compile against
+those ABIs. A consumer's `compileKotlin` then waits for its dependencies' cheap ABI tasks instead of
+their full compiles, so the build graph flattens.
+
+- `com.facebook.kosabi`: the module plugin (`KosabiPlugin`). Applied with the Kotlin JVM plugin.
+- `com.facebook.kosabi.settings`: a settings plugin that requests the largest Kotlin compiles first
+  (`kosabi.firstCompiles`, default 3).
+
+It drives the Kosabi compiler plugins in the parent directory. Build their jars with Buck2 from a
+checkout of [buck2](https://github.com/meta/buck2) and copy them into one directory, the
+plugin directory (`kosabi.pluginDir`):
+
+| jar | how to get it |
+|---|---|
+| `stubsgen_k2.jar` | `buck2 build --show-full-output prelude//toolchains/android/src/com/facebook/buck/jvm/kotlin/compilerplugins/kosabi/stubsgen:stubsgen_k2` |
+| `k2-jvm-abi-gen.jar` | `buck2 build --show-full-output prelude//toolchains/android/src/com/facebook/buck/jvm/kotlin/compilerplugins/kosabi/k2-jvm-abi-gen:k2-jvm-abi-gen` |
+| `jvm-abi-gen.jar` | JetBrains' `org.jetbrains.kotlin:jvm-abi-gen` from Maven Central (only for `kosabi.classAbi=true`) |
+| `compareAbi.jar` | only for `kosabiCompareAbi`; the CompareABI tool is not open source yet |
+
+Build the Gradle plugins with Gradle 9 and JDK 17 or later: `gradle build` in this directory.
+The plugin is written in Kotlin, compiled with Kotlin 2.4.21 against `apiVersion` and
+`languageVersion` 2.3 (the Kotlin that Gradle 9.4.1 embeds); `kotlin-stdlib` is `compileOnly`
+and comes from Gradle's own classloader (see `gradle.properties`). `JavaBodies`, a main class of
+the plugin jar used by the benchmark kit's `make_headers.sh`, needs `kotlin-stdlib` on its
+classpath when run outside Gradle.
+
+## Use
+
+```kotlin
+// settings.gradle.kts
+pluginManagement { includeBuild("<path to this directory>") }
+plugins { id("com.facebook.kosabi.settings") }
+// each Kotlin module's build.gradle.kts
+plugins { kotlin("jvm"); id("com.facebook.kosabi") }
+```
+
+`kosabiAbi` builds a module's ABI (`build/kosabi/abi.jar`, `build/kosabi/abi-classes`);
+`kosabiCompareAbi` compares it with the ABI of the real classes (CompareABI, as Buck's tests do).
+
+### Keep the plugin off the root project's buildscript classpath
+
+Apply the plugin to the Kotlin modules, never to the root project, and put its jars on their
+buildscript classpaths alone. A jar on the **root** project's buildscript classpath — an init
+script that adds one there is the usual way it happens — makes the Kotlin plugin's in-process
+Build Tools API compiles cold for the whole build: on a JetBrains Kotlin build, `build-tools-api`
+compiled in 13-35 s that way against 2-3 s with the root classpath untouched.
+
+The `plugins { id("com.facebook.kosabi") }` route above leaves the root project alone. A build
+that cannot change its scripts can apply the plugin from an init script instead, project by
+project:
+
+```groovy
+// -Pkosabi.pluginJars=<plugin jar>:<its runtime jars: asm, kotlin-metadata-jvm>
+def jars = (gradle.startParameter.projectProperties["kosabi.pluginJars"] ?: "").tokenize(File.pathSeparator)
+gradle.allprojects { p ->
+  if (p == p.rootProject || jars.isEmpty()) return
+  p.buildscript.dependencies.add("classpath", p.files(jars))
+  p.pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
+    p.pluginManager.apply(p.buildscript.classLoader.loadClass("com.facebook.kosabi.gradle.KosabiPlugin"))
+  }
+}
+```
+
+A project whose buildscript classpath differs from its siblings' then holds its own copy of the
+plugin's classes; Gradle shares one copy between the projects whose classpaths are identical.
+Either way it costs nothing: the compiler classloaders live in the JVM, not in those copies, so
+one compiler of a version serves every copy in a build, and the next build of that daemon reuses
+it.
+
+## Per-module modes (`kosabi-modes.properties` in the root project, or `kosabi.modesFile`)
+
+Keys are project paths without the leading `:` (`compiler\:frontend=flatsi`); unlisted modules are `flat`.
+
+In `flat`, `flat:<deps>`, `flatsi` and `standin`, a consumer stubs only the siblings listed with
+a Kosabi mode. Unlisted siblings and `class` siblings stay on its classpath as their real class
+jars: always correct (stubsgen stubs only what carries a Kosabi ABI), but slower than stubbing,
+since the ABI then waits for those full compiles. List every Kosabi module for full flat speed,
+and list modules without Kotlin sources (or with Kosabi disabled) as `class`.
+
+| mode | ABI classpath | waits for |
+|---|---|---|
+| `flat` | external jars + stubs | nothing |
+| `flat:<p1>,<p2>` | + the listed siblings' ABIs (Buck's `source_only_abi_deps`) | those ABIs |
+| `flatsi` | flat, plus the sibling source files in `kosabi-standins/<path with : as _>.txt` as stand-ins (Kosabi `standInSources`) | nothing |
+| `standin` | flat, every sibling source as a stand-in | nothing |
+| `chained` | every sibling ABI | all sibling ABIs |
+| `wave`, `wave3`, `wave4` | levels of tolerant draft ABIs (Kosabi `draft=true`); the real ABI compiles against the siblings' last draft level | drafts |
+| `header` | upstream `kotlinc -Xheader-mode` against sibling ABIs (comparison only) | all sibling ABIs |
+| `class` | no Kosabi ABI: consumers read the class jar (Buck's `abi_generation_mode = "class"`) | the compile |
+
+## Properties
+
+| property | default | effect |
+|---|---|---|
+| `kosabi.enabled` | `true` | `false`: a stock build |
+| `kosabi.consume` | `true` | `false`: consumers compile against the real classes; ABI tasks stay published but run only when requested (e.g. `check`) |
+| `kosabi.pluginDir` | `.` | directory with the jars above |
+| `kosabi.pluginDirs` | unset | `<version prefix>=<directory>` per compiler line (`2.4=/jars/2.4,2.5=/jars/2.5`), for modules on another compiler (below) |
+| `kosabi.compilerClasspath` | KGP's version | kotlin-compiler-embeddable version for Kosabi's kotlinc runs (set it when KGP is a bootstrap or dev build); a module on its own compiler version uses that version instead |
+| `kosabi.modesFile` | `kosabi-modes.properties` | per-module modes |
+| `kosabi.abiClasspathSubstitutions` | unset | `<project path>=<jar>,...`: ABI tasks read the jar instead of that project's own output |
+| `kosabi.mode` | unset | one mode for every module |
+| `kosabi.javaAbi` | `javac` | `stripped`: the Java part of a mixed module's ABI is compiled from body-stripped sources |
+| `kosabi.classAbi` | `false` | compiles also write JetBrains' class ABI, and CompareABI compares against it |
+| `kosabi.draft` | `false` | every ABI is a tolerant draft; its warnings list what keeps a module from a flat ABI |
+| `kosabi.isolation` | `daemon` | `process`: run Kosabi in Gradle worker processes |
+| `kosabi.maxParallelAbis` | unset | at most N Kosabi ABI tasks run at once (a shared build service with `maxParallelUsages = N`); unset: no bound |
+| `kosabi.firstCompiles` | `3` | settings plugin: how many of the largest compiles to request first |
+| `-Dkosabi.lazyStandIns` | `true` | Kosabi `lazyStandIns` for `flatsi`/`standin` |
+| `-Dkosabi.standInJvmDefault` | `no-compatibility` | Kosabi `standInJvmDefault`: the `-jvm-default` mode of the stand-ins' modules |
+| `-Dkosabi.standInJvmDefaultPaths` | unset | `<mode> <path prefix>` lines file for stand-ins from modules in another mode; a relative path resolves against the root project dir |
+| `-Dkosabi.draftOption` | `true` | `false`: drafts do not pass abi-gen `draft=true` |
+| `-Dkosabi.headerModeType` | `compilation` | kotlinc `-Xheader-mode-type` for `header` mode |
+| `-Dkosabi.unknownReturnValueStatus` | `resolved` (`mustUse` when a module passes `-Xreturn-value-checker`) | `fail`: stop the build when an override's inherited return-value status is unreadable (below); `mustUse`/`resolved` pin the value |
+| `KOSABI_REUSE` (env) | on | `false`: never reuse an ABI whose inputs' signatures did not change |
+
+## Modules on another compiler version
+
+A module can compile on another Kotlin version than the one KGP carries: KGP's `compilerVersion`,
+which its Build Tools API compilation runs (the Kotlin repository builds its Gradle-facing modules
+on the previous release this way, with `-language-version 2.1`). Kosabi then runs stubsgen and
+abi-gen on that same compiler, because another compiler rejects the module's own options and writes
+a different metadata version. The module's `kotlinc` options reach it unchanged.
+
+The Kosabi jars for that compiler line come from `kosabi.pluginDirs` (the entry whose version
+prefix is the longest one the module's compiler version starts with, matched at version-component
+boundaries: `2.4` matches `2.4.21`, never `2.41.0`), else from
+`<kosabi.pluginDir>/<major>.<minor>/`. Such a directory holds `stubsgen_k2.jar` and
+`k2-jvm-abi-gen.jar`, plus that compiler's `jvm-abi-gen.jar` with `kosabi.classAbi=true`.
+Directories are read as for `kosabi.pluginDir`: a relative one resolves against the module's
+directory. `kotlin-compiler-embeddable` of the module's version must resolve from the build's own
+repositories.
+
+```
+gradle build -Pkosabi.pluginDirs=2.4=/jars/kosabi-2.4,2.5.0=/jars/kosabi-2.5.0
+```
+
+A module whose compiler version has no such directory keeps the class ABI (as mode `class`), with a
+warning naming the directory; the rest of the build is unchanged. Modules on KGP's own compiler
+read `kosabi.pluginDir`, whatever these entries say.
+
+## ABI classpath substitutions
+
+An ABI waits for every project on its classpath that has no Kosabi ABI of its own, because it
+reads that project's class jar. A module every ABI depends on -- the Kotlin standard library of a
+build that compiles its own -- therefore serializes the whole build behind one compile.
+
+`kosabi.abiClasspathSubstitutions=:kotlin-stdlib=/path/to/kotlin-stdlib.jar,...` points the ABI
+tasks at a jar of that project instead: a bootstrap or released jar whose declarations the module
+sources already compile against. The ABIs then depend on neither that project's compile nor its
+ABI, while the real compiles still read the project's own output, so the build's classes do not
+change. The substituted project is treated as complete on the ABI classpath, so its declarations
+are not stubbed, and a module whose own ABI is built in levels (`wave`) reads the jar at every
+level.
+
+A module reads the jars of the substituted projects its own classpath resolves, and no others.
+Each key is a project path of this build, leading colon and all (`:core:util`, not `core/util` or
+`core:util`); a key naming no project fails the build, as does a project named twice. A jar path
+may hold `=`, the first one in an entry separating it from the project path, but not `,`. A
+relative path is resolved against the root project's directory, and a jar that is not there fails
+the build at configuration time.
+
+Substitute only a project the consuming modules read as a class jar: one in mode `class`, or one
+whose consumers are in a full-classpath mode (`chained`, `wave`, `header`). A project that has a
+Kosabi ABI of its own is already off its consumers' classpaths, so substituting it removes no wait
+-- it only replaces the stubs Kosabi would have written with a jar. A project named here and in a
+consumer's `sourceOnlyAbiDeps` (mode `flat:<p1>,<p2>`) is read as the jar, not as its Kosabi ABI.
+
+Before the ABIs run, each jar is checked against the sources of the project it replaces: the
+top-level classes, interfaces, objects and typealiases that the project's JVM main sources (Kotlin
+JVM or multiplatform, and Java) declare and the jar lacks. A module whose sources hold the simple
+name of one of them as a word does not substitute that project: it reads the project as it would
+without this property (as its class jar, its Kosabi ABI or stubs, by mode), so it may wait for the
+project, and logs `kosabi: <task> does not substitute <project>, because <jar> lacks <names>`. The
+other modules keep the jar. The check reads only sources, so it does not wait for the project's
+compile, and it is a configuration input: a configuration cache entry is reused only while its
+result stays the same.
+
+The check does not see nested classes, members, top-level functions and properties, or constant
+values, and it reads only the module's own sources, not the ABIs of its siblings. A missing one
+usually fails the ABI with an unresolved type or reference, and the error names the substitution
+jars the ABI read. Some differences do not fail: a constant whose value differs is folded into the
+consumers' ABIs from the jar, and a call can resolve to another overload or extension than the
+project's sources declare. `kosabiCompareAbi` (which `check` runs) compares each ABI with the real
+classes and reports these mismatches, so run it when enabling the property.
+
+## Unknown return-value status
+
+A member that overrides one whose own declaration the ABI classpath does not carry -- a Kosabi
+stub stands in for it, or its class is off the classpath -- leaves abi-gen unable to read the
+return-value status the member inherits. abi-gen then writes `MustUse`, never laxer than the
+class ABI but not necessarily what a class-ABI build writes, and `kosabiCompareAbi` prints the
+difference as a soft one (`ABI_SOFT RETURN_VALUE_STATUS`), so its verdict stays MATCH and
+nothing fails. A consumer compiled with `-Xreturn-value-checker` can therefore disagree between
+this ABI and the classes.
+
+`-Dkosabi.unknownReturnValueStatus=fail` stops the build instead, naming the unreadable class.
+Unset, the plugin chooses: `resolved` when no Kotlin compilation of the build passes
+`-Xreturn-value-checker`, `mustUse` when one does, with one warning naming the modules. The
+default is build-wide: one module's flag flips every module's ABI.
+(`-Xreturn-value-checker=disable` passes the flag with the checker off and keeps `resolved`.)
+
+`fail` stays opt-in because it is not a narrow check. In a `flat` module every override of a
+sibling's member is such a case, whatever the member returns -- a `Unit`-returning callback
+override included, where no consumer could ever disagree -- and so is an override of a sibling
+that `flatsi` leaves out of its stand-in list. A build that is green today can therefore stop.
+Turn it on when a build's ABIs have to match the class ABI exactly, after reading how many
+members it names: internally, `kosabiCompareAbi`'s `ABI_SOFT RETURN_VALUE_STATUS` lines list
+them without failing anything; otherwise set `fail` on a throwaway build and read the errors.
+
+The error names the unreadable class. The fixes, cheapest first: name that project in the
+module's mode (`c=flat:b`, or `kosabi { sourceOnlyAbiDeps.add(":b") }`), add it to the module's
+stand-ins (`flatsi` with `kosabi-standins/<path with : as _>.txt`, or `standin`, which takes
+every sibling source), or give the module a mode whose classpath carries it (`chained`, `wave`).
+`header` mode runs no abi-gen, and a draft ABI reports it as a warning, so `kosabi.draft=true`
+and the `wave` levels keep building.
+
+Explicit values pass verbatim: on jars that predate the option they fail at the abi-gen
+step with `unsupported plugin option: com.facebook.k2.jvm.abi.gen:unknownReturnValueStatus`,
+and an explicit `resolved` on a jar that predates the value fails with abi-gen's value error.
+The default instead probes the jar and passes nothing to one that does not accept the value
+(with one info line), so older jars keep working. Setting the option through `freeCompilerArgs`
+does not work: the plugin passes its own value, and the compiler rejects the option twice.
+
+Detection covers every Kotlin compile task the build configures (JVM, Android, multiplatform,
+and JS modules alike, whatever their Kosabi mode); tasks registered after their module's
+evaluation are missed. The plugin is not Isolated-Projects-compatible.
+
+## Results
+
+The open-source Kotlin compiler (JetBrains/kotlin 2.4.21; 184 modules, generated into a standalone
+Gradle build, 160-core machine, median of 6 clean builds): 49.2 s stock, 20.0 s with `chained` ABIs
+(2.46x) and 15.2 s with `flat` ABIs and `kosabi.maxParallelAbis=24` (3.23x). All 21,075 compiled
+classes are byte-identical with and without Kosabi.

@@ -20,18 +20,33 @@ load(
 )
 
 # Information about a package for GOPACKAGESDRIVER
-GoPackageInfo = provider(
+GoPkgDriverInfo = provider(
     fields = {
         "build_out": provider_field(Artifact),
         "cgo_gen_dir": provider_field(Artifact),
-        "go_list_out": provider_field(Artifact),
-        "package_root": provider_field(str),
+        "deps": provider_field(dict[str, Provider]),
+        "go_list_value": provider_field(DynamicValue),  # GoListDynamicValue inside
+        "label": provider_field(Label),
         "pkg_import_path": provider_field(str),
         # Full list of package source files
         # including generated and files of the package under test
         "srcs": provider_field(list[Artifact]),
     },
 )
+
+# The packages a target exposes to its dependents; rules that re-export their deps' packages must forward these too.
+GoPkgDriverInfos = provider(
+    fields = {
+        "infos": provider_field(dict[str, GoPkgDriverInfo], default = {}),
+    },
+)
+
+def get_inherited_driver_infos(deps: list[Dependency]) -> dict[str, GoPkgDriverInfo]:
+    infos = {}
+    for d in deps:
+        if GoPkgDriverInfos in d:
+            infos.update(d[GoPkgDriverInfos].infos)
+    return infos
 
 GoPkg = record(
     # We have to produce allways shared (PIC) and non-shared (non-PIC) archives
@@ -58,9 +73,13 @@ GoStdlib = provider(
 
 def go_attr_pkg_name(ctx: AnalysisContext) -> str:
     """
-    Return the Go package name for the given context corresponding to a rule.
+    Return the Go import path for the given context corresponding to a rule.
     """
-    return value_or(ctx.attrs.package_name, ctx.label.package)
+    import_path = getattr(ctx.attrs, "import_path", None)
+    package_name = getattr(ctx.attrs, "package_name", None)
+    if import_path != None and package_name != None and import_path != package_name:
+        fail("import_path and package_name must match when both are set: {} != {}".format(import_path, package_name))
+    return value_or(import_path, value_or(package_name, ctx.label.package))
 
 def merge_pkgs(pkgss: list[dict[str, GoPkg]]) -> dict[str, GoPkg]:
     """
@@ -101,7 +120,7 @@ _cgo_syscall_exclude = set([
 def implicit_imports(
     pkg_name: str, pkg_import_path: str, standard: bool, has_cgo_files: bool, coverage_enabled: bool, coverage_mode: GoCoverageMode | None
 ) -> set[str]:
-    imports = set([])
+    imports = set()
     if has_cgo_files:
         if not standard or pkg_import_path != "runtime/cgo":
             imports.add("runtime/cgo")
@@ -175,7 +194,7 @@ def make_link_importcfg(actions: AnalysisActions, deps: dict[str, GoPkg], shared
     return importcfg.with_associated_artifacts(a_files)
 
 # Return "_cgo_export.h" to expose exported C declarations to non-Go rules
-def cgo_exported_preprocessor(ctx: AnalysisContext, pkg_info: GoPackageInfo) -> CPreprocessor:
+def cgo_exported_preprocessor(ctx: AnalysisContext, pkg_info: GoPkgDriverInfo) -> CPreprocessor:
     cxx_toolchain_info = ctx.attrs._cxx_toolchain[CxxToolchainInfo]
     return CPreprocessor(
         args = CPreprocessorArgs(

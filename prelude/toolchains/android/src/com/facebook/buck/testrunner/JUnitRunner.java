@@ -16,6 +16,7 @@ import com.facebook.buck.test.selectors.TestSelector;
 import com.facebook.buck.testresultsoutput.TestResultsOutputEvent;
 import com.facebook.buck.testresultsoutput.TestResultsOutputSender;
 import com.facebook.buck.testrunner.JavaUtilLoggingHelper.LogHandlers;
+import com.facebook.infer.annotation.Nullsafe;
 import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -27,12 +28,13 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.logging.Level;
-import javax.annotation.Nullable;
 import junit.framework.TestCase;
+import org.jspecify.annotations.Nullable;
 import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.experimental.runners.Enclosed;
@@ -48,6 +50,7 @@ import org.junit.runner.Runner;
 import org.junit.runner.manipulation.Filter;
 import org.junit.runner.notification.Failure;
 import org.junit.runner.notification.RunListener;
+import org.junit.runners.ParentRunner;
 import org.junit.runners.model.RunnerBuilder;
 
 /**
@@ -57,6 +60,7 @@ import org.junit.runners.model.RunnerBuilder;
  * Java API. The objective is to limit the set of files added to the ClassLoader that runs the test,
  * as not to interfere with the results of the test.
  */
+@Nullsafe(Nullsafe.Mode.LOCAL)
 public final class JUnitRunner extends BaseRunner {
 
   static final String JUL_DEBUG_LOGS_HEADER = "====DEBUG LOGS====\n\n";
@@ -151,7 +155,6 @@ public final class JUnitRunner extends BaseRunner {
           tpxListener = new JUnitTpxStandardOutputListener(testResultsOutputSender.get());
           jUnitCore.addListener(tpxListener);
 
-          // Add Robolectric timeout enforcement listener if this is a Robolectric test
           if (isRobolectricTest(suite)
               && "true".equals(System.getProperty("android.per.test.timeout.enabled"))) {
             RobolectricTimeoutEnforcingRunListener timeoutListener =
@@ -208,7 +211,7 @@ public final class JUnitRunner extends BaseRunner {
               result -> {
                 System.err.printf(
                     "Failed to list tests for class %s.%n%s",
-                    className, stackTraceToString(result.failure));
+                    className, stackTraceToString(Objects.requireNonNull(result.failure)));
                 System.exit(1);
               });
     }
@@ -235,13 +238,12 @@ public final class JUnitRunner extends BaseRunner {
       Optional<TestResultsOutputSender> sender,
       TestResultsOutputEvent.RunFailureStatus status,
       String message,
-      String stacktrace) {
+      @Nullable String stacktrace) {
     if (sender.isPresent()) {
       sender.get().sendRunFailure(status, System.currentTimeMillis(), message, stacktrace);
     }
   }
 
-  @SuppressWarnings("PMD.BlacklistedSystemGetenv")
   private void setupLogging() {
     // Check if we have robolectric logging to setup
     // get it as a resource to avoid loading the class
@@ -295,7 +297,7 @@ public final class JUnitRunner extends BaseRunner {
         continue;
       }
       if (cls.isAnnotationPresent(RunWith.class)
-          && cls.getAnnotation(RunWith.class).value() != Enclosed.class) {
+          && Objects.requireNonNull(cls.getAnnotation(RunWith.class)).value() != Enclosed.class) {
         continue;
       }
       if (mightBeATestClass(cls)) {
@@ -420,68 +422,46 @@ public final class JUnitRunner extends BaseRunner {
     };
   }
 
-  /**
-   * Checks if a test class is a Robolectric test by examining its runner.
-   *
-   * <p>This method handles two cases:
-   *
-   * <ol>
-   *   <li>Direct Robolectric runners: The runner class directly extends RobolectricTestRunner
-   *   <li>Suite-based Robolectric runners: The runner extends Suite (e.g.,
-   *       WhatsAppParameterizedRobolectricTestRunner) but its children extend RobolectricTestRunner
-   * </ol>
-   *
-   * @param runner The instantiated runner for this test class
-   */
+  /** Checks if a test class is a Robolectric test by examining its runner tree. */
   private boolean isRobolectricTest(Runner runner) {
-    Class<?> runnerClass = runner.getClass();
     try {
       Class<?> robolectricTestRunner = Class.forName("org.robolectric.RobolectricTestRunner");
-
-      // Case 1: Runner directly extends RobolectricTestRunner
-      if (robolectricTestRunner.isAssignableFrom(runnerClass)) {
-        return true;
-      }
-
-      // Case 2: Runner extends Suite - check if children extend RobolectricTestRunner
-      Class<?> suiteClass = Class.forName("org.junit.runners.Suite");
-      if (suiteClass.isAssignableFrom(runnerClass)) {
-        return isRobolectricSuiteRunner(runner, robolectricTestRunner);
-      }
+      Class<?> suiteRunner = Class.forName("org.junit.runners.Suite");
+      return isRunnerOfTypeOrSuiteOfType(runner, robolectricTestRunner, suiteRunner);
     } catch (ClassNotFoundException e) {
-      // Not a Robolectric test
+      return false;
     }
-    return false;
   }
 
-  /**
-   * Checks if a Suite-based runner has children that extend RobolectricTestRunner.
-   *
-   * <p>This handles parameterized Robolectric test runners like
-   * WhatsAppParameterizedRobolectricTestRunner which extend Suite but have child runners that
-   * extend RobolectricTestRunner.
-   *
-   * @param runner The instantiated runner
-   * @param robolectricTestRunner The RobolectricTestRunner class to check against
-   */
-  private boolean isRobolectricSuiteRunner(Runner runner, Class<?> robolectricTestRunner) {
-    try {
-      // getChildren() is a protected method defined in ParentRunner
-      Class<?> parentRunner = Class.forName("org.junit.runners.ParentRunner");
-      Method getChildrenMethod = parentRunner.getDeclaredMethod("getChildren");
-      getChildrenMethod.setAccessible(true);
-      @SuppressWarnings("unchecked")
-      List<Runner> children = (List<Runner>) getChildrenMethod.invoke(runner);
-
-      // Check if first child extends RobolectricTestRunner (we only ever deal with one child)
-      if (!children.isEmpty()) {
-        Runner firstChild = children.get(0);
-        return robolectricTestRunner.isAssignableFrom(firstChild.getClass());
-      }
-    } catch (ReflectiveOperationException e) {
-      // Not a Robolectric suite runner
+  static boolean isRunnerOfTypeOrSuiteOfType(
+      Runner runner, Class<?> runnerType, Class<?> suiteType) {
+    if (runnerType.isAssignableFrom(runner.getClass())) {
+      return true;
     }
-    return false;
+
+    if (!suiteType.isAssignableFrom(runner.getClass())) {
+      return false;
+    }
+
+    try {
+      Method getChildrenMethod = ParentRunner.class.getDeclaredMethod("getChildren");
+      getChildrenMethod.setAccessible(true);
+      List<?> children = (List<?>) Objects.requireNonNull(getChildrenMethod.invoke(runner));
+
+      if (children.isEmpty()) {
+        return false;
+      }
+
+      for (Object child : children) {
+        if (!(child instanceof Runner)
+            || !isRunnerOfTypeOrSuiteOfType((Runner) child, runnerType, suiteType)) {
+          return false;
+        }
+      }
+      return true;
+    } catch (ReflectiveOperationException e) {
+      return false;
+    }
   }
 
   /**
@@ -539,21 +519,23 @@ public final class JUnitRunner extends BaseRunner {
     @Override
     public void testFinished(Description description) throws Exception {
       // Shutdown single-test result.
+      Result result = Objects.requireNonNull(this.result);
+      RunListener resultListener = Objects.requireNonNull(this.resultListener);
       resultListener.testFinished(description);
       resultListener.testRunFinished(result);
-      resultListener = null;
+      this.resultListener = null;
 
       // Restore the original stdout/stderr.
       System.setOut(originalOut);
       System.setErr(originalErr);
 
       // Clean up logging handlers
-      JavaUtilLoggingHelper.cleanupLogging(logHandlers);
+      JavaUtilLoggingHelper.cleanupLogging(Objects.requireNonNull(logHandlers));
       logHandlers = null;
 
       // Get the stdout/stderr written during the test as strings.
-      stdOutStream.flush();
-      stdErrStream.flush();
+      Objects.requireNonNull(stdOutStream).flush();
+      Objects.requireNonNull(stdErrStream).flush();
 
       int numFailures = result.getFailureCount();
       String className = description.getClassName();
@@ -573,7 +555,8 @@ public final class JUnitRunner extends BaseRunner {
         }
         failure = numFailures == 0 ? null : result.getFailures().get(0);
         if (failure != null
-            && stackTraceToString(failure.getException()).contains("No runnable methods")
+            && stackTraceToString(Objects.requireNonNull(failure.getException()))
+                .contains("No runnable methods")
             && "initializationError".equals(methodName)) {
           return; // don't record errors if there is no runnable
         }
@@ -587,14 +570,16 @@ public final class JUnitRunner extends BaseRunner {
       }
 
       StringBuilder stdOut = new StringBuilder();
-      stdOut.append(rawStdOutBytes.toString(ENCODING));
+      stdOut.append(Objects.requireNonNull(rawStdOutBytes).toString(ENCODING));
+      ByteArrayOutputStream julLogBytes = Objects.requireNonNull(this.julLogBytes);
       if (type == ResultType.FAILURE && julLogBytes.size() > 0) {
         stdOut.append('\n');
         stdOut.append(JUL_DEBUG_LOGS_HEADER);
         stdOut.append(julLogBytes.toString(ENCODING));
       }
       StringBuilder stdErr = new StringBuilder();
-      stdErr.append(rawStdErrBytes.toString(ENCODING));
+      stdErr.append(Objects.requireNonNull(rawStdErrBytes).toString(ENCODING));
+      ByteArrayOutputStream julErrLogBytes = Objects.requireNonNull(this.julErrLogBytes);
       if (type == ResultType.FAILURE && julErrLogBytes.size() > 0) {
         stdErr.append('\n');
         stdErr.append(JUL_ERROR_LOGS_HEADER);
@@ -617,7 +602,7 @@ public final class JUnitRunner extends BaseRunner {
       if (resultListener != null) {
         // testStarted was called for latest test, but not the testFinished
         // report all failures as unbounded
-        for (Failure failure : result.getFailures()) {
+        for (Failure failure : Objects.requireNonNull(result).getFailures()) {
           recordUnpairedResult(failure, ResultType.FAILURE);
         }
       }

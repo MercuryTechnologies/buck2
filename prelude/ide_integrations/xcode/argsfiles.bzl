@@ -8,11 +8,16 @@
 
 # @oss-disable[end= ]: load("@prelude//apple/meta_only:xcode_argsfiles.bzl", "get_meta_specific_xcode_arg_substitutions")
 
-def _get_meta_specific_xcode_arg_substitutions():
+def _get_meta_specific_xcode_arg_substitutions() -> list[tuple[BuckRegex, str]]:
     # @oss-disable[end= ]: return get_meta_specific_xcode_arg_substitutions()
     return [] # @oss-enable
 
 XCODE_ARGSFILES_SUB_TARGET = "xcode-argsfiles"
+
+# The compile flags of the Xcode argsfiles as JSON, by source extension and contributing layer,
+# before `XCODE_ARG_SUBSTITUTIONS` (`get_xcode_compiler_flags_output`): what a project generator
+# reads instead of recomposing the flags from the attributes.
+XCODE_COMPILER_FLAGS_SUB_TARGET = "xcode-compiler-flags"
 
 XCODE_ARG_SUBSTITUTIONS = [
     (regex("-filter-error=.+"), "-fcolor-diagnostics"),

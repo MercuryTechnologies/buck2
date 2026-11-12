@@ -50,6 +50,7 @@ SwiftToolchainInfo = provider(
         # "unknown argument", so this defaults off.
         "supports_modularization_dependency_graph": provider_field(bool, default = False),
         "supports_modulemaps_with_hmaps": provider_field(bool, default = False),
+        "supports_pch_base_dir_is_cwd": provider_field(bool, default = False),
         "supports_relative_resource_dir": provider_field(bool),
         "swift_experimental_features": provider_field(dict[str, list[str]]),  # { "5": [], "6", [] }
         "swift_ide_test_tool": provider_field([RunInfo, None], default = None),
@@ -79,6 +80,8 @@ SdkUncompiledModuleInfo = provider(
         "is_swiftmodule": provider_field(typing.Any, default = None),
         # A real name of a module, without distinguishing suffixes.
         "module_name": provider_field(typing.Any, default = None),
+        # Transitive closure filtered to overlay owners and underlyings.
+        "overlays_transitive_deps": provider_field(typing.Any, default = None),
         # Partial arguments, required to compile a particular SDK module.
         "partial_cmd": provider_field(typing.Any, default = None),
         # A string of the compiler target triple to use for clang module deps, eg arm64-apple-ios16.4

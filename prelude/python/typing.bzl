@@ -176,16 +176,11 @@ def create_per_target_type_check(
 ) -> DefaultInfo:
     if not typing_enabled:
         # Use empty dict to signal that no type checking was performed.
-        output_file = ctx.actions.write_json("type_check_result.json", {}, has_content_based_path = False)
-        sharded_output_file = ctx.actions.write_json(
-            "sharded_type_check_result.json",
-            {},
-            has_content_based_path = False,
-        )
+        empty_result = ctx.attrs._python_internal_tools[PythonInternalToolsInfo].empty_typing_result
         return DefaultInfo(
-            default_output = output_file,
+            default_output = empty_result,
             sub_targets = {
-                "shard_default": [DefaultInfo(default_output = sharded_output_file)],
+                "shard_default": [DefaultInfo(default_output = empty_result)],
             },
         )
 
@@ -201,7 +196,7 @@ def create_per_target_type_check(
 
     # Typeshed artifacts
     if typeshed != None:
-        hidden.extend([a for a, _ in typeshed.artifacts])
+        hidden.append(typeshed.hidden_args)
         typeshed_manifest = typeshed.manifest
     else:
         typeshed_manifest = None
@@ -212,7 +207,7 @@ def create_per_target_type_check(
     if srcs != None:
         source_manifests = [srcs.manifest]
         source_artifacts = srcs.artifacts
-        hidden.extend([a for a, _ in srcs.artifacts])
+        hidden.append(srcs.hidden_args)
 
     return DefaultInfo(
         default_output = _create_batched_type_check(

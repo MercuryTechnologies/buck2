@@ -16,6 +16,8 @@ load(
 )
 load(":cxx_context.bzl", "get_cxx_toolchain_info")
 
+PRE_BOLT_SUFFIX = "-wrapper"
+
 CxxBoltOutput = record(
     output = field(Artifact),
     dwo_output = field(Artifact | None),
@@ -23,7 +25,16 @@ CxxBoltOutput = record(
 
 def cxx_use_bolt(ctx: AnalysisContext) -> bool:
     cxx_toolchain_info = get_cxx_toolchain_info(ctx)
-    return cxx_toolchain_info.bolt_enabled and ctx.attrs.bolt_profile != None
+    # A toolchain with no BOLT tool (e.g. bolt=None on a transitioned exec
+    # platform) must never select BOLT, even if bolt_enabled was set without
+    # the tool. This is the consumption-side invariant for every toolchain
+    # constructor, not just config_backed.
+    return (
+        cxx_toolchain_info.bolt_enabled
+        and cxx_toolchain_info.binary_utilities_info != None
+        and cxx_toolchain_info.binary_utilities_info.bolt != None
+        and ctx.attrs.bolt_profile != None
+    )
 
 def bolt(
     ctx: AnalysisContext,
@@ -33,22 +44,21 @@ def bolt(
     generate_dwp: bool,
     allow_cache_upload: bool = False,
 ) -> CxxBoltOutput:
-    output_name = prebolt_output.short_path.removesuffix("-wrapper")
+    output_name = prebolt_output.short_path.removesuffix(PRE_BOLT_SUFFIX)
     postbolt_output = ctx.actions.declare_output(output_name, has_content_based_path = False)
     dwo_output = None
     cxx_toolchain_info = get_cxx_toolchain_info(ctx)
-    bolt_exe = cxx_toolchain_info.binary_utilities_info.bolt
-    bolt_msdk = cxx_toolchain_info.binary_utilities_info.bolt_msdk
+    bolt_tool = cxx_toolchain_info.binary_utilities_info.bolt
 
-    if not (bolt_exe or bolt_msdk) or not cxx_use_bolt(ctx):
-        fail("Cannot use bolt if bolt_msdk is not available or bolt profile is not available")
+    if not bolt_tool or not cxx_use_bolt(ctx):
+        fail("Cannot use bolt if bolt tool is not available or bolt profile is not available")
 
     materialized_external_debug_info = project_artifacts(ctx.actions, external_debug_info)
 
     # bolt command format:
     # {llvm_bolt} {input_bin} -o $OUT -data={fdata} {args}
     args = cmd_args(
-        bolt_exe if bolt_exe else cmd_args(bolt_msdk, format = "{}/bin/llvm-bolt"),
+        bolt_tool,
         prebolt_output,
         "-o",
         postbolt_output.as_output(),

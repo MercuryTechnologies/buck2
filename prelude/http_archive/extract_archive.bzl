@@ -20,17 +20,25 @@ def _impl(ctx: AnalysisContext) -> list[Provider]:
     output, sub_targets = unarchive(
         ctx,
         archive = ctx.attrs.src,
+        download_urls = [],
         output_name = value_or(
             value_or(ctx.attrs.out, ctx.attrs.directory_name),
             ctx.label.name,
         ),
         ext_type = archive_type(ctx.attrs.src.short_path, ctx.attrs.type),
         excludes = ctx.attrs.excludes,
+        remote_download = False,
+        sha1 = None,
+        sha256 = None,
+        size_bytes = None,
         strip_prefix = ctx.attrs.strip_prefix,
+        patch_args = ctx.attrs.patch_args,
+        patches = ctx.attrs.patches,
         sub_targets = ctx.attrs.sub_targets,
         exec_deps = ctx.attrs.exec_deps[HttpArchiveExecDeps],
         # no need -- no http involved
         prefer_local = False,
+        resolve_static_crates = False,
     )
 
     return [
@@ -42,6 +50,19 @@ def _impl(ctx: AnalysisContext) -> list[Provider]:
 
 registration_spec = RuleRegistrationSpec(
     name = "extract_archive",
+    doc = """
+        Extracts an archive into a directory. The archive is a file in the
+        repository or the output of another target; `http_archive` is the rule
+        for one that is downloaded.
+
+        ```python
+        extract_archive(
+            name = "assets",
+            src = "assets.tar.gz",
+            strip_prefix = "assets-1.0",
+        )
+        ```
+    """,
     impl = _impl,
     attrs = remote_common.unarchive_args()
     | {

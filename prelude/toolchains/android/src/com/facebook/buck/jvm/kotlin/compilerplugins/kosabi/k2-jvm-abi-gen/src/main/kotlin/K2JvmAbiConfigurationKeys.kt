@@ -28,4 +28,54 @@ object K2JvmAbiConfigurationKeys {
 
   val ENABLE_COMPOSE_ABI_EMULATION: CompilerConfigurationKey<Boolean> =
       CompilerConfigurationKey.create("enable Compose ABI emulation for K2 JVM ABI generation")
+
+  val AST_PACKAGE_NAMES: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("read source packages from the AST, not PSI stub trees")
+
+  val ABI_VALIDATION_MODE: CompilerConfigurationKey<String> =
+      CompilerConfigurationKey.create("ABI validation mode for K2 JVM ABI generation")
+
+  val SHALLOW_CLASS_USAGE: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("shallow class usage for K2 JVM ABI dep files")
+
+  val SKIP_NON_ABI_BODIES: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("skip resolving bodies the source-only ABI never reads")
+
+  val KEPT_BODY_STUB_CHECK: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("kept inline body stub-only class check")
+
+  val STUB_INFERRED_TYPE_CHECK: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("implicit type inferred from a Kosabi stub check")
+
+  val COMPOSABLE_INLINE_BODIES: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create(
+          "keep inline @Composable bodies, lowered by the Compose plugin",
+      )
+
+  val PRESERVE_DECLARATION_ORDER: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("keep ABI class members in the order kotlinc generates them")
+
+  val UNCOMPUTED_APPLIER_SEVERITY: CompilerConfigurationKey<String> =
+      CompilerConfigurationKey.create("severity for uncomputed-applier diagnostics")
+
+  val STAND_IN_SOURCES: CompilerConfigurationKey<String> =
+      CompilerConfigurationKey.create("file listing the dependency sources that stand in for ABIs")
+
+  val STAND_IN_CLASSES_DIR: CompilerConfigurationKey<String> =
+      CompilerConfigurationKey.create("output directory for the ABI classes of stand-in sources")
+
+  val LAZY_STAND_INS: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("resolve stand-in bodies only when the module reaches them")
+
+  val STAND_IN_JVM_DEFAULT: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create("stand-in interfaces compiled with JVM default methods")
+
+  /** Per stand-in path prefix: whether that module's interfaces have JVM default methods. */
+  val STAND_IN_JVM_DEFAULT_PATHS: CompilerConfigurationKey<List<Pair<String, Boolean>>> =
+      CompilerConfigurationKey.create("-jvm-default modes of stand-in sources by path prefix")
+
+  val DRAFT: CompilerConfigurationKey<Boolean> =
+      CompilerConfigurationKey.create(
+          "write a draft ABI instead of failing on missing dependencies",
+      )
 }
