@@ -16,6 +16,10 @@ http_headers         = x-buildbuddy-api-key:$BUILDBUDDY_API_KEY
 # credential, so the invocation shows at re.hub.internal.
 [bes]
 connection   = re_client
+# The credential, named here rather than borrowed from [buck2_re_client]: a
+# buck2 whose BES sink copies the RE client's headers without expanding them
+# sends the literal $BUILDBUDDY_API_KEY, and BuildBuddy refuses the stream.
+header       = x-buildbuddy-api-key=$BUILDBUDDY_API_KEY
 # BuildBuddy builds an invocation page from Bazel events; buck2's default
 # format is its own (remote_sink_config.rs), which BuildBuddy cannot draw.
 event_format = bazel
