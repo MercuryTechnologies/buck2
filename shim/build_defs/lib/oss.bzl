@@ -26,7 +26,7 @@ def _parse_prefix_mappings(raw_rules):
 
 # These settings describe the project, so they are read from the project root
 # .buckconfig whichever cell loads this file. A buck2 that loads a .bzl once
-# for every cell (facebook/buck2#1100, carried by lab's fork) evaluates it in
+# for every cell (facebook/buck2#1100, carried by this fork) evaluates it in
 # the shim cell, where read_config would see the shim's .buckconfig; and
 # starlark folds read_config with constant arguments at compile time, so even
 # a call inside a function would. The loading cell itself is asked for in

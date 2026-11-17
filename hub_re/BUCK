@@ -41,9 +41,9 @@ config_setting(
 # (mercury-web-backend platforms/BUCK:52-57 at master 36189092c4), so these
 # actions land where mwb's build actions land: hub's general pool, which takes
 # actions with no Pool property, in the chart's default image. Neither a Pool
-# nor a container-image is named. The default image is today
-# lab-re-worker-thin@sha256:695b9940ed4e… (charts/buck2-remote-execution
-# values.yaml:904 at kosmic-kube main c972626bd2); pinning it here by digest
+# nor a container-image is named. The default image is today the one at
+# sha256:695b9940ed4e… (charts/buck2-remote-execution values.yaml:904 at
+# kosmic-kube main c972626bd2); pinning it here by digest
 # is a follow-on, so that a chart change of the default cannot change this
 # build's environment without changing its keys.
 #
