@@ -58,7 +58,7 @@ pub(crate) static UNSORTED_METHODS: MemberTable<AnalysisActions> = {
         #[starlark(require = pos)] prefix: &str,
         #[starlark(require = pos, default = NoneType)] filename: NoneOr<&str>,
         #[starlark(require = named, default = false)] dir: bool,
-        #[starlark(require = named, default = true)] has_content_based_path: bool,
+        #[starlark(require = named, default = Absent)] has_content_based_path: Option<bool>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<ValueOf<'v, StarlarkArtifactView<'v>>> {
         // We take either one or two positional arguments, namely (filename) or (prefix, filename).
@@ -74,6 +74,9 @@ pub(crate) static UNSORTED_METHODS: MemberTable<AnalysisActions> = {
         } else {
             OutputType::FileOrDirectory
         };
+        let has_content_based_path = has_content_based_path.unwrap_or_else(
+            buck2_build_api::interpreter::rule_defs::context::declare_output_has_content_based_path_default,
+        );
         let path_resolution_method = if has_content_based_path {
             BuckOutPathKind::ContentHash
         } else {
