@@ -3769,6 +3769,36 @@ mod tests {
         assert!(watch.lock().unwrap().named);
     }
 
+    #[tokio::test]
+    async fn test_an_action_cache_not_found_is_a_not_found_re_error() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let err = retry_grpc_request_with_reconnect(
+            3,
+            Duration::from_millis(1),
+            || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async {
+                    Err::<(), _>(anyhow::Error::from(tonic::Status::not_found(
+                        "no action result",
+                    )))
+                }
+            },
+            || async {},
+        )
+        .await
+        .unwrap_err();
+        let re_err = err
+            .downcast_ref::<REClientError>()
+            .expect("a NotFound becomes an REClientError");
+        assert_eq!(re_err.code, TCode::NOT_FOUND);
+        assert_eq!(re_err.message, "no action result");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a NotFound is not retried"
+        );
+    }
+
     fn done_op() -> Operation {
         response_op(GExecuteResponse {
             result: Some(ActionResult {
