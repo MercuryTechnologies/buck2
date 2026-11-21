@@ -556,6 +556,10 @@ pub struct Buck2OssReConfiguration {
     pub max_connections: Option<usize>,
     /// Maximum concurrent streams per connection.
     pub max_concurrency_per_connection: Option<usize>,
+    /// Time in seconds a claimed operation may go without a new message on its stream before the
+    /// action is executed once more, as an Action the server neither merges nor caches. A second
+    /// such stall fails the action. 0 turns it off; unset is 600.
+    pub stalled_operation_timeout_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Allocative)]
@@ -712,6 +716,10 @@ impl Buck2OssReConfiguration {
             max_concurrency_per_connection: legacy_config.parse(BuckconfigKeyRef {
                 section: BUCK2_RE_CLIENT_CFG_SECTION,
                 property: "max_concurrency_per_connection",
+            })?,
+            stalled_operation_timeout_secs: legacy_config.parse(BuckconfigKeyRef {
+                section: BUCK2_RE_CLIENT_CFG_SECTION,
+                property: "stalled_operation_timeout_secs",
             })?,
         })
     }
