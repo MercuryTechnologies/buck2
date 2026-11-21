@@ -15,6 +15,7 @@ mod grpc;
 mod metadata;
 mod names;
 mod pool;
+mod queued_deadline;
 mod request;
 mod response;
 mod stats;

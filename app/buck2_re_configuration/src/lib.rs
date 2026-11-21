@@ -528,6 +528,10 @@ pub struct Buck2OssReConfiguration {
     pub max_total_batch_size: Option<usize>,
     /// Minimum blob size for remote cache compression.
     pub remote_cache_compression_threshold: Option<usize>,
+    /// Time in seconds an operation may stay QUEUED before its action's Execute is sent again,
+    /// beside the first, with the period doubling for each re-Execute. 0 turns it off; unset is
+    /// 900.
+    pub queued_operation_timeout_secs: Option<u64>,
     /// Maximum number of concurrent upload requests for each action.
     pub max_concurrent_uploads_per_action: Option<usize>,
     /// Maximum number of digests to ask about in a single
@@ -664,6 +668,10 @@ impl Buck2OssReConfiguration {
             remote_cache_compression_threshold: legacy_config.parse(BuckconfigKeyRef {
                 section: BUCK2_RE_CLIENT_CFG_SECTION,
                 property: "remote_cache_compression_threshold",
+            })?,
+            queued_operation_timeout_secs: legacy_config.parse(BuckconfigKeyRef {
+                section: BUCK2_RE_CLIENT_CFG_SECTION,
+                property: "queued_operation_timeout_secs",
             })?,
             max_concurrent_uploads_per_action: legacy_config.parse(BuckconfigKeyRef {
                 section: BUCK2_RE_CLIENT_CFG_SECTION,
