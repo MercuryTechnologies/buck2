@@ -119,6 +119,9 @@ const DEFAULT_GRPC_REQUEST_TIMEOUT_SECS: u64 = 60;
 /// How long a cache that is not the engine has to give its capabilities when connecting.
 const CACHE_CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The default for [buck2_re_client] queued_operation_timeout_secs.
+const DEFAULT_QUEUED_OPERATION_TIMEOUT_SECS: u64 = 900;
+
 fn tdigest_from(digest: Digest) -> TDigest {
     TDigest {
         hash: digest.hash,
@@ -490,6 +493,8 @@ pub struct RERuntimeOpts {
     retry_max_delay_ms: u64,
     /// Per-attempt timeout for unary gRPC requests.
     grpc_request_timeout: Duration,
+    /// How long an operation may stay QUEUED before its action is executed again; None is off.
+    queued_operation_timeout: Option<Duration>,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -709,6 +714,13 @@ impl REClientBuilder {
                 retries,
                 retry_max_delay_ms,
                 grpc_request_timeout,
+                queued_operation_timeout: match opts
+                    .queued_operation_timeout_secs
+                    .unwrap_or(DEFAULT_QUEUED_OPERATION_TIMEOUT_SECS)
+                {
+                    0 => None,
+                    secs => Some(Duration::from_secs(secs)),
+                },
             },
             grpc_clients,
             capabilities,
@@ -1869,8 +1881,19 @@ impl REClient {
             }
         };
 
-        let stream = execution_progress_stream(open, self.runtime_opts.cas_ttl_secs)
-            .map_err(normalize_re_error);
+        let cas_ttl_secs = self.runtime_opts.cas_ttl_secs;
+        let open = Arc::new(open);
+        let queued_digest = execute_request.action_digest.to_string();
+        let stream = crate::queued_deadline::with_queued_deadline(
+            move || {
+                let open = open.dupe();
+                execution_progress_stream(move |resume| open(resume), cas_ttl_secs).boxed()
+            },
+            self.runtime_opts.queued_operation_timeout,
+            MAX_EXECUTION_RETRIES as usize,
+            move |message| tracing::warn!("{message} (action {queued_digest})"),
+        )
+        .map_err(normalize_re_error);
 
         // We fill in the action digest a little later here. We do it this way so we don't have to
         // clone the execute_request into every future we create above.
@@ -3845,6 +3868,7 @@ mod tests {
             retries: DEFAULT_RETRIES,
             retry_max_delay_ms: DEFAULT_RETRY_MAX_DELAY_MILLIS,
             grpc_request_timeout: Duration::from_secs(DEFAULT_GRPC_REQUEST_TIMEOUT_SECS),
+            queued_operation_timeout: None,
         }
     }
 
