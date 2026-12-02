@@ -156,7 +156,7 @@ object = { version = "0.40.0", features = ["read", "write"] }
 # - https://github.com/open-telemetry/opentelemetry-rust/pull/3587
 # pinned at the commit the root Cargo.toml's `branch = "mercury-head"` resolved to.
 opentelemetry = { version = "0.32.0", git = "https://github.com/MercuryTechnologies/opentelemetry-rust.git", rev = "25294f306063813a4432baf91314b92e3efe12cf", features = ["experimental_propagation_env_carrier"] }
-opentelemetry-otlp = { version = "0.32.0", git = "https://github.com/MercuryTechnologies/opentelemetry-rust.git", rev = "25294f306063813a4432baf91314b92e3efe12cf", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+opentelemetry-otlp = { version = "0.32.0", git = "https://github.com/MercuryTechnologies/opentelemetry-rust.git", rev = "25294f306063813a4432baf91314b92e3efe12cf", default-features = false, features = ["trace", "grpc-tonic", "tls-ring", "tls-webpki-roots", "http-proto", "reqwest-blocking-client"] }
 opentelemetry-semantic-conventions = { version = "0.32.0", git = "https://github.com/MercuryTechnologies/opentelemetry-rust.git", rev = "25294f306063813a4432baf91314b92e3efe12cf", features = ["semconv_experimental"] }
 opentelemetry_sdk = { version = "0.32.1", git = "https://github.com/MercuryTechnologies/opentelemetry-rust.git", rev = "25294f306063813a4432baf91314b92e3efe12cf" }
 oid-registry = "0.8.1"

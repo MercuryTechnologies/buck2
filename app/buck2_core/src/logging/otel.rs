@@ -27,6 +27,10 @@
 //!
 //! * `OTEL_EXPORTER_OTLP_*` -- endpoint, headers, timeout, compression, TLS. Read by the exporter
 //!   builder itself; we only check the two endpoint variables to decide *whether* to export.
+//! * `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`, then `OTEL_EXPORTER_OTLP_PROTOCOL` -- the transport.
+//!   `grpc` exports over gRPC (tonic, default port 4317); `http/protobuf`, or neither variable
+//!   set, exports over HTTP (default port 4318). `http/json` and anything else are not supported:
+//!   we warn and use `http/protobuf`. See [`otlp_protocol`].
 //! * `OTEL_SDK_DISABLED=true` -- the spec's global kill-switch. `opentelemetry-rust` does not honor
 //!   it on its own, so we check it here and skip building the exporter entirely.
 //! * `OTEL_RESOURCE_ATTRIBUTES` -- extra resource attributes, merged in by `resource`. Our own
@@ -104,6 +108,44 @@ static PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
 /// entry point (today just the client, before running a command; a future daemon exporter, which
 /// would activate after daemonizing, would be a second).
 static ACTIVATED: AtomicBool = AtomicBool::new(false);
+
+/// The Tokio runtime the gRPC exporter's channel runs on. tonic's lazily-connected channel spawns
+/// its connection and request-buffer tasks onto the runtime current when it is built, and
+/// [`activate`] runs before the client has a runtime of its own. The batch processor's thread
+/// drives each export with `block_on`, which only hands requests to those tasks, so they need a
+/// runtime that keeps running on its own threads until [`shutdown`] has drained the last batch.
+/// Kept in a static and never dropped: buck2 leaves through `libc::_exit`.
+static GRPC_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+/// The OTLP transports buck2 can export over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtlpProtocol {
+    Grpc,
+    HttpProtobuf,
+}
+
+/// Choose the transport from `$OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`, falling back to
+/// `$OTEL_EXPORTER_OTLP_PROTOCOL`, as the OTLP exporter spec orders them; an empty value counts as
+/// unset. The spec's default is `http/protobuf`, which is also what buck2 exported before it read
+/// these variables. An unsupported value comes back as the warning to log, with `http/protobuf`.
+/// <https://opentelemetry.io/docs/specs/otel/protocol/exporter/#specify-protocol>
+fn otlp_protocol(traces: Option<&str>, general: Option<&str>) -> (OtlpProtocol, Option<String>) {
+    let value = [traces, general]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty());
+    match value {
+        None | Some("http/protobuf") => (OtlpProtocol::HttpProtobuf, None),
+        Some("grpc") => (OtlpProtocol::Grpc, None),
+        Some(other) => (
+            OtlpProtocol::HttpProtobuf,
+            Some(format!(
+                "OTLP protocol `{other}` is not supported; exporting over `http/protobuf`"
+            )),
+        ),
+    }
+}
 
 /// We only enable OTLP export when an endpoint is explicitly configured. This keeps the common case
 /// (no telemetry) free of overhead and avoids futile connection attempts to the default
@@ -215,11 +257,38 @@ fn build_provider(version: &'static str) -> buck2_error::Result<()> {
         return Ok(());
     }
 
-    let exporter = opentelemetry_otlp::SpanExporter::builder()
-        .with_http()
-        .with_protocol(Protocol::HttpBinary)
-        .build()
-        .map_err(|e| from_any_with_tag(e, buck2_error::ErrorTag::Tier0))?;
+    let traces = std::env::var("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL").ok();
+    let general = std::env::var("OTEL_EXPORTER_OTLP_PROTOCOL").ok();
+    let (protocol, warning) = otlp_protocol(traces.as_deref(), general.as_deref());
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    }
+
+    let exporter = match protocol {
+        OtlpProtocol::HttpProtobuf => opentelemetry_otlp::SpanExporter::builder()
+            .with_http()
+            .with_protocol(Protocol::HttpBinary)
+            .build()
+            .map_err(|e| from_any_with_tag(e, buck2_error::ErrorTag::Tier0))?,
+        OtlpProtocol::Grpc => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("buck2-otlp-grpc")
+                .enable_all()
+                .build()
+                .map_err(|e| from_any_with_tag(e, buck2_error::ErrorTag::Tier0))?;
+            let exporter = {
+                let _guard = runtime.enter();
+                opentelemetry_otlp::SpanExporter::builder()
+                    .with_tonic()
+                    .build()
+                    .map_err(|e| from_any_with_tag(e, buck2_error::ErrorTag::Tier0))?
+            };
+            // `activate` runs once, so the slot is empty here.
+            let _unused = GRPC_RUNTIME.set(runtime);
+            exporter
+        }
+    };
 
     let batch_config = BatchConfigBuilder::default().build();
     let processor = BatchSpanProcessor::builder(exporter)
@@ -366,6 +435,44 @@ mod tests {
     use opentelemetry::trace::TraceContextExt as _;
 
     use super::*;
+
+    #[test]
+    fn otlp_protocol_defaults_to_http_protobuf() {
+        assert_eq!(
+            otlp_protocol(None, None),
+            (OtlpProtocol::HttpProtobuf, None)
+        );
+        assert_eq!(
+            otlp_protocol(Some(""), Some(" ")),
+            (OtlpProtocol::HttpProtobuf, None)
+        );
+        assert_eq!(
+            otlp_protocol(None, Some("http/protobuf")),
+            (OtlpProtocol::HttpProtobuf, None)
+        );
+    }
+
+    #[test]
+    fn otlp_protocol_traces_variable_wins() {
+        assert_eq!(otlp_protocol(None, Some("grpc")).0, OtlpProtocol::Grpc);
+        assert_eq!(
+            otlp_protocol(Some("grpc"), Some("http/protobuf")).0,
+            OtlpProtocol::Grpc
+        );
+        assert_eq!(
+            otlp_protocol(Some("http/protobuf"), Some("grpc")).0,
+            OtlpProtocol::HttpProtobuf
+        );
+        // An empty traces variable is unset, so the general one applies.
+        assert_eq!(otlp_protocol(Some(""), Some("grpc")).0, OtlpProtocol::Grpc);
+    }
+
+    #[test]
+    fn otlp_protocol_unsupported_warns_and_uses_http_protobuf() {
+        let (protocol, warning) = otlp_protocol(Some("http/json"), None);
+        assert_eq!(protocol, OtlpProtocol::HttpProtobuf);
+        assert!(warning.unwrap().contains("http/json"));
+    }
 
     /// Build a parent context the way [`parent_context_from_env`] does, but from an explicit
     /// environment snapshot (via `EnvironmentExtractor`'s `FromIterator`) so we needn't mutate the
