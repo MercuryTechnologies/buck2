@@ -69,6 +69,7 @@ use opentelemetry::KeyValue;
 use opentelemetry::propagation::TextMapPropagator as _;
 use opentelemetry::propagation::environment::EnvironmentExtractor;
 use opentelemetry::trace::Span as _;
+use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::trace::Tracer as _;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::Protocol;
@@ -261,23 +262,45 @@ fn build_provider(version: &'static str) -> buck2_error::Result<()> {
 /// [`activate`] not yet called). Because it reuses the global provider, it must only be called after
 /// any `fork()`-without-`exec()` -- in practice it is only emitted by the client at
 /// end-of-invocation, which never forks that way.
+///
+/// `children` become child spans of the wide event, for records that are lists rather than fields
+/// (e.g. the steps of the critical path).
 pub fn export_span(
     name: &'static str,
     start: SystemTime,
     end: SystemTime,
     attributes: Vec<KeyValue>,
+    children: Vec<ChildSpan>,
 ) {
     let Some(provider) = PROVIDER.get() else {
         return;
     };
 
     let tracer = provider.tracer("buck2");
-    let mut span = tracer
+    let parent = parent_context_from_env();
+    let span = tracer
         .span_builder(name)
         .with_start_time(start)
         .with_attributes(attributes)
-        .start_with_context(&tracer, &parent_context_from_env());
-    span.end_with_timestamp(end);
+        .start_with_context(&tracer, &parent);
+    let context = parent.with_span(span);
+    for child in children {
+        let mut span = tracer
+            .span_builder(child.name)
+            .with_start_time(child.start)
+            .with_attributes(child.attributes)
+            .start_with_context(&tracer, &context);
+        span.end_with_timestamp(child.end);
+    }
+    context.span().end_with_timestamp(end);
+}
+
+/// A span exported under the span [`export_span`] emits.
+pub struct ChildSpan {
+    pub name: &'static str,
+    pub start: SystemTime,
+    pub end: SystemTime,
+    pub attributes: Vec<KeyValue>,
 }
 
 /// Extract a parent trace context from the environment.
