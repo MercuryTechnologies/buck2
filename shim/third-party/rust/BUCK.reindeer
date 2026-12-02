@@ -16068,6 +16068,7 @@ third_party_rust_library(
         "CARGO_PKG_VERSION": "0.32.0",
     },
     features = [
+        "grpc-tonic",
         "http",
         "http-proto",
         "metrics",
@@ -16075,6 +16076,11 @@ third_party_rust_library(
         "prost",
         "reqwest",
         "reqwest-blocking-client",
+        "tls-ring",
+        "tls-webpki-roots",
+        "tokio",
+        "tonic",
+        "tonic-types",
         "trace",
     ],
     platform = {
@@ -16095,6 +16101,9 @@ third_party_rust_library(
         ":prost-0.14",
         ":reqwest-0.13",
         ":thiserror-2",
+        ":tokio-1",
+        ":tonic-0.14",
+        ":tonic-types-0.14",
     ],
 )
 
@@ -16105,9 +16114,12 @@ third_party_rust_library(
     crate_root = "opentelemetry-rust-47cac287c081d394/opentelemetry-proto/src/lib.rs",
     edition = "2021",
     features = [
+        "gen-tonic",
         "gen-tonic-messages",
         "metrics",
         "prost",
+        "tonic",
+        "tonic-prost",
         "trace",
     ],
     platform = {
@@ -16123,6 +16135,8 @@ third_party_rust_library(
         ":opentelemetry-0.32",
         ":opentelemetry_sdk-0.32",
         ":prost-0.14",
+        ":tonic-0.14",
+        ":tonic-prost-0.14",
     ],
 )
 
@@ -27922,6 +27936,36 @@ third_party_rust_library(
         ":syn-2",
         ":tempfile-3",
         ":tonic-build-0.14",
+    ],
+)
+
+http_archive(
+    name = "tonic-types-0.14.6.crate",
+    sha256 = "73ab1b02061f83d519bba3caa167f88f261ef05720ab8ebc954ade70de3348e8",
+    strip_prefix = "tonic-types-0.14.6",
+    urls = ["https://static.crates.io/crates/tonic-types/0.14.6/download"],
+    visibility = [],
+)
+
+third_party_rust_library(
+    name = "tonic-types-0.14",
+    srcs = [":tonic-types-0.14.6.crate"],
+    crate = "tonic_types",
+    crate_root = "tonic-types-0.14.6.crate/src/lib.rs",
+    edition = "2024",
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "macos-x86_64": dict(),
+        "windows-gnu": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":prost-0.14",
+        ":prost-types-0.14",
+        ":tonic-0.14",
     ],
 )
 
