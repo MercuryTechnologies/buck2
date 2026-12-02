@@ -34,6 +34,8 @@ pub struct InvocationStats {
     pub counted: buck2_data::InvocationStats,
     /// The critical path's entries, for the OpenTelemetry export of the invocation.
     pub critical_path: Vec<buck2_data::CriticalPathEntry2>,
+    /// The slowest path's entries, for the same export.
+    pub slowest_path: Vec<buck2_data::CriticalPathEntry2>,
     in_progress_actions: u64,
     in_progress_local_actions: u64,
     in_progress_remote_actions: u64,
@@ -195,6 +197,7 @@ impl InvocationStats {
         self.counted.critical_path_page_in = page_in.try_into().ok();
         self.counted.critical_path_backend = info.backend_name.clone();
         self.critical_path = info.critical_path2.clone();
+        self.slowest_path = info.slowest_path.clone();
         Ok(())
     }
 

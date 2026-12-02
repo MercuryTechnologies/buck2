@@ -34,8 +34,8 @@ use crate::EventSink;
 use crate::EventSinkStats;
 use crate::EventSinkWithStats;
 use crate::sink::otel_record::critical_path_step_attributes;
-use crate::sink::otel_record::critical_path_summary_attributes;
 use crate::sink::otel_record::invocation_record_attributes;
+use crate::sink::otel_record::path_summary_attributes;
 
 /// The critical path of an invocation, from its `BuildGraphInfo` event.
 #[derive(Default)]
@@ -43,6 +43,8 @@ pub struct CriticalPath {
     /// When the daemon started the command, which the entries' `start_offset_ns` count from.
     pub command_start: Option<SystemTime>,
     pub entries: Vec<buck2_data::CriticalPathEntry2>,
+    /// The build's slowest path, which the wide event only summarizes.
+    pub slowest_path: Vec<buck2_data::CriticalPathEntry2>,
 }
 
 /// Forwards the invocation record to the process-wide OTLP exporter as a span.
@@ -112,9 +114,10 @@ impl OtelEventSink {
             .ok()
             .map(|trace_id| KeyValue::new("buck2.trace_id", trace_id.to_string()));
         attributes.extend(trace_id.clone());
-        if !critical_path.entries.is_empty() {
-            attributes.extend(critical_path_summary_attributes(&critical_path.entries));
-        }
+        attributes.extend(path_summary_attributes(
+            &critical_path.entries,
+            &critical_path.slowest_path,
+        ));
         let children = critical_path_spans(critical_path, start, trace_id);
         // NB: The event isn't necessarily a 'build' in the strict sense (this also fires for tests,
         // queries, etc.), but this matches Meta's `buck2_builds` table upstream.
@@ -205,6 +208,7 @@ mod tests {
         let critical_path = CriticalPath {
             command_start: Some(command_start),
             entries: vec![step(0, 10), step(10, 0), step(12, 30)],
+            slowest_path: Vec::new(),
         };
         let spans = critical_path_spans(
             &critical_path,
