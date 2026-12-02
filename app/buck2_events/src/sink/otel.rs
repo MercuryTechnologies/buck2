@@ -43,6 +43,9 @@ pub struct CriticalPath {
     /// When the daemon started the command, which the entries' `start_offset_ns` count from.
     pub command_start: Option<SystemTime>,
     pub entries: Vec<buck2_data::CriticalPathEntry2>,
+    /// Steps of the critical path that took less than this are counted on the wide event but not
+    /// exported as spans. A build's critical path can have a thousand steps, most of them tiny.
+    pub min_step_duration: Duration,
     /// The build's slowest path, which the wide event only summarizes.
     pub slowest_path: Vec<buck2_data::CriticalPathEntry2>,
 }
@@ -118,41 +121,77 @@ impl OtelEventSink {
             &critical_path.entries,
             &critical_path.slowest_path,
         ));
-        let children = critical_path_spans(critical_path, start, trace_id);
+        let (children, dropped) = critical_path_spans(critical_path, start, trace_id);
+        if !critical_path.entries.is_empty() {
+            attributes.extend([
+                KeyValue::new(
+                    "buck2.critical_path.min_step_us",
+                    micros(critical_path.min_step_duration),
+                ),
+                KeyValue::new("buck2.critical_path.dropped_steps", dropped.steps),
+                KeyValue::new("buck2.critical_path.dropped_us", micros(dropped.duration)),
+            ]);
+        }
         // NB: The event isn't necessarily a 'build' in the strict sense (this also fires for tests,
         // queries, etc.), but this matches Meta's `buck2_builds` table upstream.
         buck2_core::logging::otel::export_span("buck2_build", start, end, attributes, children);
     }
 }
 
-/// One span per step of the critical path that took any time. Steps keep their index on the path,
-/// so the reused (zero-duration) steps that are left out show up as gaps in `buck2.step.index`.
+/// The steps of the critical path that took some time, but less than its `min_step_duration`.
+#[derive(Debug, Default, PartialEq)]
+struct DroppedSteps {
+    steps: i64,
+    duration: Duration,
+}
+
+/// One span per step of the critical path that took at least `min_step_duration`. Steps that took
+/// no time are waiting or reused, and are summarized elsewhere; shorter steps are counted in the
+/// returned [`DroppedSteps`]. Steps keep their index on the path, so the ones left out show up as
+/// gaps in `buck2.step.index`.
 fn critical_path_spans(
     critical_path: &CriticalPath,
     invocation_start: SystemTime,
     trace_id: Option<KeyValue>,
-) -> Vec<ChildSpan> {
+) -> (Vec<ChildSpan>, DroppedSteps) {
     let origin = critical_path.command_start.unwrap_or(invocation_start);
-    critical_path
-        .entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let duration = std_duration(entry.duration.as_ref()?);
-            if duration.is_zero() {
-                return None;
-            }
-            let start = origin.checked_add(Duration::from_nanos(entry.start_offset_ns?))?;
-            let mut attributes = critical_path_step_attributes(index, entry);
-            attributes.extend(trace_id.clone());
-            Some(ChildSpan {
-                name: "buck2.path_step",
-                start,
-                end: start.checked_add(duration)?,
-                attributes,
-            })
-        })
-        .collect()
+    let mut dropped = DroppedSteps::default();
+    let mut spans = Vec::new();
+    for (index, entry) in critical_path.entries.iter().enumerate() {
+        let Some(duration) = entry.duration.as_ref().map(std_duration) else {
+            continue;
+        };
+        if duration.is_zero() {
+            continue;
+        }
+        if duration < critical_path.min_step_duration {
+            dropped.steps += 1;
+            dropped.duration += duration;
+            continue;
+        }
+        let Some(start) = entry
+            .start_offset_ns
+            .and_then(|offset| origin.checked_add(Duration::from_nanos(offset)))
+        else {
+            continue;
+        };
+        let Some(end) = start.checked_add(duration) else {
+            continue;
+        };
+        let mut attributes = critical_path_step_attributes(index, entry);
+        attributes.extend(trace_id.clone());
+        spans.push(ChildSpan {
+            name: "buck2.path_step",
+            start,
+            end,
+            attributes,
+        });
+    }
+    (spans, dropped)
+}
+
+fn micros(d: Duration) -> i64 {
+    i64::try_from(d.as_micros()).unwrap_or(i64::MAX)
 }
 
 fn std_duration(d: &prost_types::Duration) -> Duration {
@@ -195,7 +234,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn critical_path_spans_start_from_the_command_and_skip_reused_steps() {
+    fn critical_path_spans_start_from_the_command_and_skip_short_steps() {
         let command_start = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
         let step = |offset_ms: u64, duration_ms: i32| buck2_data::CriticalPathEntry2 {
             start_offset_ns: Some(offset_ms * 1_000_000),
@@ -207,10 +246,11 @@ mod tests {
         };
         let critical_path = CriticalPath {
             command_start: Some(command_start),
-            entries: vec![step(0, 10), step(10, 0), step(12, 30)],
+            entries: vec![step(0, 10), step(10, 0), step(10, 2), step(12, 30)],
+            min_step_duration: Duration::from_millis(10),
             slowest_path: Vec::new(),
         };
-        let spans = critical_path_spans(
+        let (spans, dropped) = critical_path_spans(
             &critical_path,
             SystemTime::UNIX_EPOCH,
             Some(KeyValue::new("buck2.trace_id", "trace")),
@@ -227,7 +267,14 @@ mod tests {
                 .find(|kv| kv.key.as_str() == key)
                 .map(|kv| kv.value.clone())
         };
-        assert_eq!(attribute("buck2.step.index"), Some(2_i64.into()));
+        assert_eq!(attribute("buck2.step.index"), Some(3_i64.into()));
+        assert_eq!(
+            dropped,
+            DroppedSteps {
+                steps: 1,
+                duration: Duration::from_millis(2),
+            }
+        );
         assert_eq!(attribute("buck2.trace_id"), Some("trace".into()));
     }
 }

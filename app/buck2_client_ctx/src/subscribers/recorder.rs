@@ -3044,6 +3044,10 @@ impl EventSubscriber for InvocationRecorder {
                 let critical_path = CriticalPath {
                     command_start: self.command_start_timestamp,
                     entries: std::mem::take(&mut self.critical_path),
+                    min_step_duration: Duration::from_millis(
+                        buck2_env!("BUCK2_OTEL_MIN_PATH_STEP_MS", type=u64, default=10)
+                            .unwrap_or(10),
+                    ),
                     slowest_path: std::mem::take(&mut self.slowest_path),
                 };
                 if let Err(e) = otel_sink

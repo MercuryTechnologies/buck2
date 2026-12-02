@@ -20,6 +20,7 @@ BUCK2_IO_THREADS                 usize                 directory_mutation_parall
 BUCK2_KEEP_DEP_FILE_DIRECTORIES  bool                  false
 BUCK2_LIB_BACKTRACE              String
 BUCK2_MAX_BLOCKING_THREADS       usize
+BUCK2_OTEL_MIN_PATH_STEP_MS      u64                   10
 BUCK2_PARANOID_PATH              String
 BUCK2_RE_CONNECT_TIMEOUT_S       u64                   120
 BUCK2_RE_DOWNLOAD_CONCURRENCY    usize                 256
