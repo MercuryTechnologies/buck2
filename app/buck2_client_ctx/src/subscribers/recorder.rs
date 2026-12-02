@@ -2976,10 +2976,7 @@ impl EventSubscriber for InvocationRecorder {
                     ),
                     slowest_path: std::mem::take(&mut self.slowest_path),
                 };
-                if let Err(e) = otel_sink
-                    .send_invocation_now(event, &critical_path)
-                    .await
-                {
+                if let Err(e) = otel_sink.send_invocation_now(event, &critical_path).await {
                     tracing::warn!("Failed to export invocation record via OTLP: {e:#}");
                 }
             }
