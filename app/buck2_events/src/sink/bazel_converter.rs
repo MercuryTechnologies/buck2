@@ -101,6 +101,7 @@ struct FinishedEventSignature {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum ProfileLane {
+    CriticalPath,
     Command,
     Loading,
     Analysis,
@@ -116,6 +117,7 @@ enum ProfileLane {
 impl ProfileLane {
     fn label(self) -> &'static str {
         match self {
+            Self::CriticalPath => "Critical Path",
             Self::Command => "Buck2 command",
             Self::Loading => "Buck2 loading",
             Self::Analysis => "Buck2 analysis",
@@ -131,6 +133,9 @@ impl ProfileLane {
 
     fn track_base(self) -> u64 {
         match self {
+            // BuildBuddy only lets you click through from critical path entries on thread 0, as in
+            // Bazel's profiles.
+            Self::CriticalPath => 0,
             Self::Command => 1,
             Self::Loading => 1_000,
             Self::Analysis => 2_000,
@@ -196,6 +201,7 @@ struct CommandProfileBuilder {
     open_spans: BTreeMap<u64, ProfileOpenSpan>,
     completed_spans: Vec<ProfileCompletedSpan>,
     dropped_spans: usize,
+    critical_path: Vec<buck2_data::CriticalPathEntry2>,
 }
 
 #[derive(Debug, Default)]
@@ -1669,6 +1675,7 @@ impl BazelEventConverter {
                 }
             }
             Some(buck2_data::instant_event::Data::BuildGraphInfo(info)) => {
+                self.command_profile.record_critical_path(info);
                 let mut metadata = BTreeMap::new();
                 if info.num_nodes > 0 {
                     metadata.insert(
@@ -2766,6 +2773,12 @@ impl BazelEventConverter {
 }
 
 impl CommandProfileBuilder {
+    fn record_critical_path(&mut self, info: &buck2_data::BuildGraphExecutionInfo) {
+        if !info.critical_path2.is_empty() {
+            self.critical_path = info.critical_path2.clone();
+        }
+    }
+
     fn record_span_start(
         &mut self,
         event: &buck2_data::BuckEvent,
@@ -2946,6 +2959,8 @@ impl CommandProfileBuilder {
                 args: fallback.args,
             });
         }
+        let critical_path_spans = self.critical_path_spans(&spans);
+        spans.extend(critical_path_spans);
         let base_us = self
             .command_started_at_us
             .or_else(|| spans.iter().map(|span| span.start_us).min())
@@ -2969,7 +2984,10 @@ impl CommandProfileBuilder {
             let parent_track = (span.parent_id != 0)
                 .then(|| span_tracks.get(&span.parent_id).copied())
                 .flatten();
-            let tid = if let Some((parent_tid, parent_lane)) = parent_track
+            let tid = if span.lane == ProfileLane::CriticalPath {
+                lane_tracks.entry(span.lane).or_insert_with(|| vec![0]);
+                span.lane.tid(0)
+            } else if let Some((parent_tid, parent_lane)) = parent_track
                 && parent_lane != ProfileLane::Command
                 && (parent_lane == span.lane
                     || (parent_lane == ProfileLane::Actions
@@ -3042,6 +3060,155 @@ impl CommandProfileBuilder {
         metadata_events.extend(trace_events);
         serialize_trace_events(&metadata_events)
     }
+
+    /// One span per entry of buck2's critical path, named after the span the entry stands for so
+    /// that BuildBuddy's search finds it.
+    fn critical_path_spans(&self, spans: &[ProfileCompletedSpan]) -> Vec<ProfileCompletedSpan> {
+        let Some(command_started_at_us) = self.command_started_at_us else {
+            return Vec::new();
+        };
+        let wanted: BTreeSet<u64> = self
+            .critical_path
+            .iter()
+            .flat_map(|entry| entry.span_ids.iter().copied())
+            .collect();
+        let span_names: BTreeMap<u64, &str> = spans
+            .iter()
+            .filter(|span| wanted.contains(&span.span_id))
+            .map(|span| (span.span_id, span.name.as_str()))
+            .collect();
+        self.critical_path
+            .iter()
+            .filter_map(|entry| {
+                let duration_us = entry.duration.as_ref().map(duration_micros)?;
+                if duration_us <= 0 {
+                    return None;
+                }
+                let start_offset_us = i64::try_from(entry.start_offset_ns? / 1_000).ok()?;
+                let span_name = entry
+                    .span_ids
+                    .iter()
+                    .find_map(|span_id| span_names.get(span_id).copied());
+                Some(ProfileCompletedSpan {
+                    span_id: 0,
+                    parent_id: 0,
+                    name: critical_path_entry_name(entry, span_name),
+                    lane: ProfileLane::CriticalPath,
+                    category: "critical path",
+                    start_us: command_started_at_us.saturating_add(start_offset_us),
+                    duration_us,
+                    args: critical_path_entry_args(entry),
+                })
+            })
+            .collect()
+    }
+}
+
+/// BuildBuddy turns a critical path entry named `action '<name>'` into a search for `<name>`.
+fn critical_path_entry_name(
+    entry: &buck2_data::CriticalPathEntry2,
+    span_name: Option<&str>,
+) -> String {
+    let name = span_name.map_or_else(|| critical_path_entry_fallback_name(entry), str::to_owned);
+    match entry.entry.as_ref() {
+        Some(buck2_data::critical_path_entry2::Entry::ActionExecution(_)) => {
+            format!("action '{name}'")
+        }
+        _ => name,
+    }
+}
+
+fn critical_path_entry_fallback_name(entry: &buck2_data::CriticalPathEntry2) -> String {
+    use buck2_data::critical_path_entry2::Entry;
+    let label = |target: Option<&buck2_data::ConfiguredTargetLabel>| {
+        target
+            .and_then(label_for_configured_target)
+            .unwrap_or_else(|| "unknown target".to_owned())
+    };
+    match entry.entry.as_ref() {
+        Some(Entry::Analysis(analysis)) => {
+            let target = analysis.target.as_ref().map(|target| match target {
+                buck2_data::critical_path_entry2::analysis::Target::StandardTarget(target) => {
+                    target
+                }
+            });
+            format!("analysis {}", label(target))
+        }
+        Some(Entry::AnonAnalysis(_)) => "anon analysis".to_owned(),
+        Some(Entry::DynamicAnalysis(analysis)) => {
+            let target = analysis.target.as_ref().map(|target| match target {
+                buck2_data::critical_path_entry2::dynamic_analysis::Target::StandardTarget(
+                    target,
+                ) => target,
+            });
+            format!("dynamic analysis {}", label(target))
+        }
+        Some(Entry::ActionExecution(action)) => critical_path_action_name(action),
+        Some(Entry::Load(load)) => format!("load {}", load.package),
+        Some(Entry::Listing(listing)) => format!("listing {}", listing.package),
+        Some(Entry::TestExecution(test)) => format!("test {}", label(test.target_label.as_ref())),
+        Some(Entry::TestListing(test)) => {
+            format!("test listing {}", label(test.target_label.as_ref()))
+        }
+        Some(Entry::Install(install)) => {
+            format!("install {}", label(install.installer_label.as_ref()))
+        }
+        Some(Entry::FinalMaterialization(materialization)) => {
+            format!("materialize {}", materialization.path)
+        }
+        Some(Entry::ComputeCriticalPath(_)) => "compute critical path".to_owned(),
+        Some(Entry::EnsureTransitiveSetProjection(_)) => "transitive set projection".to_owned(),
+        Some(Entry::PageIn(page_in)) => format!("page in {}", page_in.key_type),
+        Some(Entry::GenericEntry(generic)) => generic.kind.clone(),
+        Some(Entry::Waiting(waiting)) => match waiting.category.as_deref() {
+            Some(category) => format!("waiting ({category})"),
+            None => "waiting".to_owned(),
+        },
+        None => "critical path".to_owned(),
+    }
+}
+
+fn critical_path_action_name(action: &buck2_data::critical_path_entry2::ActionExecution) -> String {
+    let label = match action.owner.as_ref() {
+        Some(buck2_data::critical_path_entry2::action_execution::Owner::TargetLabel(target)) => {
+            label_for_configured_target(target)
+        }
+        _ => None,
+    };
+    format_profile_action_name(
+        profile_action_mnemonic(action.name.as_ref(), 0),
+        label,
+        action.name.as_ref(),
+    )
+}
+
+fn critical_path_entry_args(
+    entry: &buck2_data::CriticalPathEntry2,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut args = serde_json::Map::new();
+    json_arg_duration_ms(
+        &mut args,
+        "total_duration_ms",
+        entry.total_duration.as_ref(),
+    );
+    json_arg_duration_ms(&mut args, "user_duration_ms", entry.user_duration.as_ref());
+    json_arg_duration_ms(
+        &mut args,
+        "queue_duration_ms",
+        entry.queue_duration.as_ref(),
+    );
+    json_arg_duration_ms(
+        &mut args,
+        "potential_improvement_ms",
+        entry.potential_improvement_duration.as_ref(),
+    );
+    if let Some(buck2_data::critical_path_entry2::Entry::ActionExecution(action)) =
+        entry.entry.as_ref()
+        && let Ok(kind) = buck2_data::ActionExecutionKind::try_from(action.execution_kind)
+    {
+        json_arg_non_empty(&mut args, "execution_kind", &format!("{kind:?}"));
+    }
+    args
 }
 
 pub(crate) fn encode_bep_event(event: &bep::BuildEvent) -> Any {
@@ -5577,10 +5744,19 @@ fn profile_action_name(
     name: Option<&buck2_data::ActionName>,
     kind: i32,
 ) -> String {
-    let mnemonic = profile_action_mnemonic(name, kind);
-    let label = key
-        .and_then(action_owner)
-        .and_then(label_for_configured_target);
+    format_profile_action_name(
+        profile_action_mnemonic(name, kind),
+        key.and_then(action_owner)
+            .and_then(label_for_configured_target),
+        name,
+    )
+}
+
+fn format_profile_action_name(
+    mnemonic: String,
+    label: Option<String>,
+    name: Option<&buck2_data::ActionName>,
+) -> String {
     let identifier = name
         .map(|name| name.identifier.as_str())
         .filter(|identifier| !identifier.is_empty());
@@ -11840,6 +12016,190 @@ mod tests {
                     event.payload.as_ref(),
                     Some(build_event::Payload::Aborted(_))
                 )
+        }));
+    }
+
+    #[test]
+    fn command_profile_has_a_critical_path_thread_buildbuddy_can_search_from() {
+        use buck2_data::critical_path_entry2::Entry;
+
+        let mut converter = BazelEventConverter::default();
+        let target = configured_target();
+        let millis = |ms: i32| prost_types::Duration {
+            seconds: 0,
+            nanos: ms * 1_000_000,
+        };
+        converter.convert(
+            1,
+            &trace_event_at(
+                1,
+                0,
+                0,
+                buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
+                    data: Some(buck2_data::span_start_event::Data::Command(
+                        buck2_data::CommandStart {
+                            data: Some(buck2_data::command_start::Data::Build(
+                                buck2_data::BuildCommandStart {},
+                            )),
+                            ..Default::default()
+                        },
+                    )),
+                }),
+            ),
+        );
+
+        let action_key = buck2_data::ActionKey {
+            owner: Some(buck2_data::action_key::Owner::TargetLabel(target.clone())),
+            key: "action-key".to_owned(),
+            ..Default::default()
+        };
+        let action_name = buck2_data::ActionName {
+            category: "cxx_compile".to_owned(),
+            identifier: "main.cpp".to_owned(),
+        };
+        converter.convert(
+            2,
+            &trace_event_at(
+                3,
+                1,
+                12_000,
+                buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
+                    data: Some(buck2_data::span_start_event::Data::ActionExecution(
+                        buck2_data::ActionExecutionStart {
+                            key: Some(action_key.clone()),
+                            kind: buck2_data::ActionKind::Run as i32,
+                            name: Some(action_name.clone()),
+                        },
+                    )),
+                }),
+            ),
+        );
+        converter.convert(
+            3,
+            &trace_event_at(
+                3,
+                1,
+                32_000,
+                buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
+                    data: Some(buck2_data::span_end_event::Data::ActionExecution(Box::new(
+                        buck2_data::ActionExecutionEnd {
+                            key: Some(action_key),
+                            kind: buck2_data::ActionKind::Run as i32,
+                            name: Some(action_name.clone()),
+                            ..Default::default()
+                        },
+                    ))),
+                    duration: Some(millis(20)),
+                    ..Default::default()
+                }),
+            ),
+        );
+
+        let critical_path2 = vec![
+            buck2_data::CriticalPathEntry2 {
+                start_offset_ns: Some(0),
+                duration: Some(millis(1)),
+                entry: Some(Entry::Load(buck2_data::critical_path_entry2::Load {
+                    package: "root//pkg".to_owned(),
+                })),
+                ..Default::default()
+            },
+            buck2_data::CriticalPathEntry2 {
+                start_offset_ns: Some(2_000_000),
+                duration: Some(millis(0)),
+                was_reused: Some(true),
+                entry: Some(Entry::Analysis(Default::default())),
+                ..Default::default()
+            },
+            buck2_data::CriticalPathEntry2 {
+                span_ids: vec![3],
+                start_offset_ns: Some(12_000_000),
+                duration: Some(millis(20)),
+                potential_improvement_duration: Some(millis(5)),
+                entry: Some(Entry::ActionExecution(
+                    buck2_data::critical_path_entry2::ActionExecution {
+                        name: Some(action_name),
+                        execution_kind: buck2_data::ActionExecutionKind::Remote as i32,
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            },
+        ];
+        converter.convert(
+            4,
+            &trace_event_at(
+                4,
+                1,
+                40_000,
+                buck2_data::buck_event::Data::Instant(buck2_data::InstantEvent {
+                    data: Some(buck2_data::instant_event::Data::BuildGraphInfo(
+                        buck2_data::BuildGraphExecutionInfo {
+                            critical_path2,
+                            ..Default::default()
+                        },
+                    )),
+                }),
+            ),
+        );
+
+        let events = converter.convert(
+            5,
+            &trace_event_at(
+                1,
+                0,
+                50_000,
+                buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
+                    data: Some(buck2_data::span_end_event::Data::Command(
+                        buck2_data::CommandEnd {
+                            data: Some(buck2_data::command_end::Data::Build(
+                                buck2_data::BuildCommandEnd::default(),
+                            )),
+                            ..Default::default()
+                        },
+                    )),
+                    duration: Some(millis(50)),
+                    ..Default::default()
+                }),
+            ),
+        );
+        let logs = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::BuildToolLogs(logs)) => Some(logs),
+                _ => None,
+            })
+            .expect("build tool logs event");
+        let profile_json = decode_profile_from_logs(logs);
+        let trace_events = profile_json["traceEvents"]
+            .as_array()
+            .expect("trace events array");
+
+        assert!(trace_events.iter().any(|event| {
+            event["ph"] == "M" && event["tid"] == 0 && event["args"]["name"] == "Critical Path"
+        }));
+        let critical_path: Vec<_> = trace_events
+            .iter()
+            .filter(|event| event["ph"] == "X" && event["tid"] == 0)
+            .collect();
+        assert_eq!(critical_path.len(), 2, "{critical_path:?}");
+        assert_eq!(critical_path[0]["name"], "load root//pkg");
+        assert_eq!(critical_path[0]["ts"], 0);
+        assert_eq!(critical_path[0]["dur"], 1_000);
+
+        let action = critical_path[1];
+        assert_eq!(action["ts"], 12_000);
+        assert_eq!(action["dur"], 20_000);
+        assert_eq!(action["args"]["potential_improvement_ms"], 5);
+        assert_eq!(action["args"]["execution_kind"], "Remote");
+        let searched = action["name"]
+            .as_str()
+            .and_then(|name| name.strip_prefix("action '"))
+            .and_then(|name| name.strip_suffix('\''))
+            .expect("BuildBuddy's `action '<search>'` form");
+        assert!(searched.starts_with("cxx_compile:main.cpp "), "{searched}");
+        assert!(trace_events.iter().any(|event| {
+            event["ph"] == "X" && event["cat"] == "action" && event["name"] == searched
         }));
     }
 
