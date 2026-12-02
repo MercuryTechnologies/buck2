@@ -59,6 +59,8 @@ use buck2_events::daemon_id::DaemonId;
 use buck2_events::metadata;
 use buck2_events::sink::remote::ScribeConfig;
 #[cfg(not(fbcode_build))]
+use buck2_events::sink::otel::CriticalPath;
+#[cfg(not(fbcode_build))]
 use buck2_events::sink::otel::new_otel_event_sink_if_enabled;
 use buck2_events::sink::remote::new_remote_event_sink_if_enabled;
 use buck2_fs::error::IoResultExt;
@@ -2456,7 +2458,14 @@ impl EventSubscriber for InvocationRecorder {
             if let Some(otel_sink) = new_otel_event_sink_if_enabled() {
                 let span = tracing::info_span!("Recording invocation to OpenTelemetry");
                 let _guard = span.enter();
-                if let Err(e) = otel_sink.send_now(event.clone()).await {
+                let critical_path = CriticalPath {
+                    command_start: self.command_start_timestamp,
+                    entries: std::mem::take(&mut self.stats.critical_path),
+                };
+                if let Err(e) = otel_sink
+                    .send_invocation_now(event.clone(), &critical_path)
+                    .await
+                {
                     tracing::warn!("Failed to export invocation record via OTLP: {e:#}");
                 }
             }

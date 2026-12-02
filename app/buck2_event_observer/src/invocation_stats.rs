@@ -32,6 +32,9 @@ enum InProgress {
 pub struct InvocationStats {
     /// What is counted so far.
     pub counted: buck2_data::InvocationStats,
+    /// The critical path of the build, as the last `BuildGraphExecutionInfo` reported it, for
+    /// the OpenTelemetry export's child spans.
+    pub critical_path: Vec<buck2_data::CriticalPathEntry2>,
     in_progress_actions: u64,
     in_progress_local_actions: u64,
     in_progress_remote_actions: u64,
@@ -192,6 +195,7 @@ impl InvocationStats {
         self.counted.critical_path_duration = duration.try_into().ok();
         self.counted.critical_path_page_in = page_in.try_into().ok();
         self.counted.critical_path_backend = info.backend_name.clone();
+        self.critical_path = info.critical_path2.clone();
         Ok(())
     }
 
