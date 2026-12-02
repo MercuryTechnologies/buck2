@@ -2461,6 +2461,7 @@ impl EventSubscriber for InvocationRecorder {
                 let critical_path = CriticalPath {
                     command_start: self.command_start_timestamp,
                     entries: std::mem::take(&mut self.stats.critical_path),
+                    slowest_path: std::mem::take(&mut self.stats.slowest_path),
                 };
                 if let Err(e) = otel_sink
                     .send_invocation_now(event.clone(), &critical_path)
