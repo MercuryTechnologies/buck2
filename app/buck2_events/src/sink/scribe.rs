@@ -61,6 +61,62 @@ static SCRIBE_MESSAGE_SIZE_LIMIT: usize = 1024 * 1024;
 // 50k characters
 static TRUNCATED_SCRIBE_MESSAGE_SIZE: usize = 50000;
 
+/// The most pattern bytes one TargetPatterns event carries to a Bazel-format sink.
+///
+/// `truncate_target_patterns` keeps 512 KiB of a TargetPatterns list and puts a
+/// `<<Truncated (reported N / total)>>` pattern in place of the rest, which keeps a Scribe
+/// row small. BuildBuddy lists what a build parsed from these events, so a build of
+/// `@targets` with 80,699 patterns showed 7,934 of them and the marker. A whole list does
+/// not fit one message either: about 5 MB of patterns is over `SCRIBE_MESSAGE_SIZE_LIMIT`,
+/// past which `encode_message` sends an error in place of the event. So a Bazel-format sink
+/// sends a long list as several TargetPatterns events, each under the truncation's budget
+/// and far under the message limit with its per-pattern framing.
+#[cfg(not(fbcode_build))]
+const BES_TARGET_PATTERNS_CHUNK_BYTES: usize = 256 * 1024;
+
+/// Splits a TargetPatterns event whose patterns exceed `BES_TARGET_PATTERNS_CHUNK_BYTES` into
+/// events that each carry a run of them, in order; any other event comes back as it was.
+#[cfg(not(fbcode_build))]
+fn split_target_patterns(event: BuckEvent) -> Vec<BuckEvent> {
+    let buck2_data::buck_event::Data::Instant(instant) = event.data() else {
+        return vec![event];
+    };
+    let Some(buck2_data::instant_event::Data::TargetPatterns(parsed)) = &instant.data else {
+        return vec![event];
+    };
+    let bytes: usize = parsed.target_patterns.iter().map(|p| p.value.len()).sum();
+    if bytes <= BES_TARGET_PATTERNS_CHUNK_BYTES {
+        return vec![event];
+    }
+    let mut chunks = Vec::new();
+    let mut chunk = Vec::new();
+    let mut chunk_bytes = 0;
+    for pattern in &parsed.target_patterns {
+        if !chunk.is_empty() && chunk_bytes + pattern.value.len() > BES_TARGET_PATTERNS_CHUNK_BYTES
+        {
+            chunks.push(std::mem::take(&mut chunk));
+            chunk_bytes = 0;
+        }
+        chunk_bytes += pattern.value.len();
+        chunk.push(pattern.clone());
+    }
+    if !chunk.is_empty() {
+        chunks.push(chunk);
+    }
+    chunks
+        .into_iter()
+        .map(|target_patterns| {
+            let mut part = event.clone();
+            if let buck2_data::buck_event::Data::Instant(instant) = part.data_mut() {
+                instant.data = Some(buck2_data::instant_event::Data::TargetPatterns(
+                    buck2_data::ParsedTargetPatterns { target_patterns },
+                ));
+            }
+            part
+        })
+        .collect()
+}
+
 /// RemoteEventSink forwards events to a remote backend.
 pub struct RemoteEventSink {
     category: String,
@@ -469,6 +525,13 @@ impl EventSink for RemoteEventSink {
                         }
                         return;
                     }
+                    #[cfg(not(fbcode_build))]
+                    if self.preserve_bazel_logs {
+                        for event in split_target_patterns(event) {
+                            self.offer(event);
+                        }
+                        return;
+                    }
                     self.offer(event);
                 }
             }
@@ -481,7 +544,15 @@ impl EventSink for RemoteEventSink {
         match event {
             Event::Buck(event) => {
                 if self.should_send_event(event.data()) {
-                    let _ignored = RemoteEventSink::send_now(self, event).await;
+                    #[cfg(not(fbcode_build))]
+                    let events = if self.preserve_bazel_logs {
+                        split_target_patterns(event)
+                    } else {
+                        vec![event]
+                    };
+                    #[cfg(fbcode_build)]
+                    let events = vec![event];
+                    let _ignored = RemoteEventSink::send_messages_now(self, events).await;
                 }
             }
             Event::CommandResult(..) => {}
@@ -672,6 +743,75 @@ mod tests {
     use buck2_data::command_execution_kind::Command;
 
     use super::*;
+
+    #[cfg(not(fbcode_build))]
+    fn target_patterns_event(patterns: Vec<String>) -> BuckEvent {
+        BuckEvent::new(
+            SystemTime::now(),
+            TraceId::new(),
+            None,
+            None,
+            buck2_data::buck_event::Data::Instant(InstantEvent {
+                data: Some(buck2_data::instant_event::Data::TargetPatterns(
+                    buck2_data::ParsedTargetPatterns {
+                        target_patterns: patterns
+                            .into_iter()
+                            .map(|value| buck2_data::TargetPattern { value })
+                            .collect(),
+                    },
+                )),
+            }),
+        )
+    }
+
+    #[cfg(not(fbcode_build))]
+    fn decoded_patterns(message: &[u8]) -> Vec<String> {
+        let event = buck2_data::BuckEvent::decode(message).unwrap();
+        match event.data {
+            Some(buck2_data::buck_event::Data::Instant(InstantEvent {
+                data: Some(buck2_data::instant_event::Data::TargetPatterns(parsed)),
+            })) => parsed
+                .target_patterns
+                .into_iter()
+                .map(|p| p.value)
+                .collect(),
+            other => panic!("not a TargetPatterns event: {other:?}"),
+        }
+    }
+
+    #[cfg(not(fbcode_build))]
+    #[test]
+    fn bazel_sink_sends_every_target_pattern_of_a_long_list() {
+        // The size of lab CI's `buck2 build @targets` on 2026-12-04: 80,699 patterns, which
+        // truncation cut to 7,934 and a marker.
+        let patterns: Vec<String> = (0..80_699)
+            .map(|i| format!("mwb//src/Mercury/Some/Module/Path{i:05}:library_target_name"))
+            .collect();
+        let parts = split_target_patterns(target_patterns_event(patterns.clone()));
+        assert!(parts.len() > 1);
+        let mut sent = Vec::new();
+        for part in parts {
+            let message = RemoteEventSink::encode_message(part, true);
+            assert!(message.len() < SCRIBE_MESSAGE_SIZE_LIMIT);
+            sent.extend(decoded_patterns(&message));
+        }
+        assert_eq!(sent, patterns);
+    }
+
+    #[cfg(not(fbcode_build))]
+    #[test]
+    fn bazel_sink_keeps_a_short_pattern_list_in_one_event() {
+        let patterns = vec!["root//pkg:a".to_owned(), "mwb//lib/...".to_owned()];
+        let parts = split_target_patterns(target_patterns_event(patterns.clone()));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(
+            decoded_patterns(&RemoteEventSink::encode_message(
+                parts.into_iter().next().unwrap(),
+                true
+            )),
+            patterns
+        );
+    }
 
     #[test]
     fn test_encode_large_message() {
