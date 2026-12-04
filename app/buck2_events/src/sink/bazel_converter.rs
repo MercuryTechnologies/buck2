@@ -1655,7 +1655,7 @@ impl BazelEventConverter {
                 }
             }
             Some(buck2_data::instant_event::Data::TargetPatterns(patterns)) => {
-                self.remember_target_patterns(patterns);
+                self.remember_target_patterns(patterns, events);
             }
             Some(buck2_data::instant_event::Data::TargetCfg(cfg)) => {
                 let mut metadata = BTreeMap::new();
@@ -1980,9 +1980,46 @@ impl BazelEventConverter {
         build_metadata_event_with_defaults(&self.build_metadata, metadata)
     }
 
-    fn remember_target_patterns(&mut self, patterns: &buck2_data::ParsedTargetPatterns) {
+    fn remember_target_patterns(
+        &mut self,
+        patterns: &buck2_data::ParsedTargetPatterns,
+        events: &mut Vec<bep::BuildEvent>,
+    ) {
         let patterns = target_patterns_from_invocation_record(patterns);
+        self.expand_argfile_patterns(&patterns, events);
         self.remember_target_pattern_values(patterns);
+    }
+
+    /// A command whose patterns came from an argument file, as `buck2 build @targets` does,
+    /// announced the file's path as its pattern, and that PatternExpanded names no target: the
+    /// command line holds no label, and a build's goes out only as the command ends. BuildBuddy's
+    /// target tracker follows only the targets a PatternExpanded names (target_tracker.go
+    /// handleExpandedEvent at v2.310.0), so it showed none of them. Once the daemon has parsed
+    /// the file, each of its patterns gets a PatternExpanded of its own, ahead of the targets'
+    /// TargetConfigured, naming its target when the pattern is one label: what a test command
+    /// sends for each test target (`announce_late_test_target`), which a test command keeps.
+    fn expand_argfile_patterns(&self, parsed: &[String], events: &mut Vec<bep::BuildEvent>) {
+        if self.defer_target_setup_until_first_result {
+            return;
+        }
+        let Some(pending) = self.pending_patterns.as_ref() else {
+            return;
+        };
+        if !pending.iter().any(|pattern| is_argfile_pattern(pattern)) {
+            return;
+        }
+        for pattern in parsed.iter().collect::<BTreeSet<_>>() {
+            if is_argfile_pattern(pattern)
+                || self.pattern_id_announced_or_posted(std::slice::from_ref(pattern))
+            {
+                continue;
+            }
+            let children = exact_target_label_from_pattern(pattern)
+                .map(target_configured_id)
+                .into_iter()
+                .collect();
+            events.push(pattern_expanded_event(vec![pattern.clone()], children));
+        }
     }
 
     fn remember_cli_target_patterns(&mut self, command: &buck2_data::CommandStart) {
@@ -6724,6 +6761,12 @@ fn configured_target_children_from_exact_patterns_for_root_cell(
         .collect()
 }
 
+/// A command-line argument that names a file of arguments, as `@targets` does, rather than a
+/// target in a cell, as `@cell//pkg:name` does.
+fn is_argfile_pattern(pattern: &str) -> bool {
+    pattern.starts_with('@') && !pattern.contains("//")
+}
+
 fn exact_target_label_from_pattern(pattern: &str) -> Option<String> {
     let pattern = pattern.trim();
     if pattern.contains("...") {
@@ -10514,6 +10557,129 @@ mod tests {
             event.id.as_ref() == Some(&raw_pattern)
                 && matches!(event.payload, Some(build_event::Payload::Aborted(_)))
         }));
+    }
+
+    fn argfile_command_start(command: &str) -> buck2_data::BuckEvent {
+        let data = if command == "test" {
+            buck2_data::command_start::Data::Test(buck2_data::TestCommandStart {})
+        } else {
+            buck2_data::command_start::Data::Build(buck2_data::BuildCommandStart {})
+        };
+        trace_event(buck2_data::buck_event::Data::SpanStart(
+            buck2_data::SpanStartEvent {
+                data: Some(buck2_data::span_start_event::Data::Command(
+                    buck2_data::CommandStart {
+                        cli_args: vec![
+                            "buck2".to_owned(),
+                            command.to_owned(),
+                            "@/tmp/targets".to_owned(),
+                        ],
+                        data: Some(data),
+                        ..Default::default()
+                    },
+                )),
+            },
+        ))
+    }
+
+    fn parsed_patterns(patterns: &[&str]) -> buck2_data::BuckEvent {
+        trace_event(buck2_data::buck_event::Data::Instant(
+            buck2_data::InstantEvent {
+                data: Some(buck2_data::instant_event::Data::TargetPatterns(
+                    buck2_data::ParsedTargetPatterns {
+                        target_patterns: patterns
+                            .iter()
+                            .map(|pattern| buck2_data::TargetPattern {
+                                value: (*pattern).to_owned(),
+                            })
+                            .collect(),
+                    },
+                )),
+            },
+        ))
+    }
+
+    fn expanded_events(events: &[bep::BuildEvent]) -> Vec<&bep::BuildEvent> {
+        events
+            .iter()
+            .filter(|event| matches!(event.payload, Some(build_event::Payload::Expanded(_))))
+            .collect()
+    }
+
+    #[test]
+    fn argfile_build_expands_each_parsed_pattern() {
+        let mut converter = BazelEventConverter::default();
+        let start = converter.convert(1, &argfile_command_start("build"));
+        assert!(
+            start[0]
+                .children
+                .iter()
+                .any(|child| child == &pattern_expanded_id(vec!["@/tmp/targets".to_owned()]))
+        );
+
+        let events = converter.convert(
+            2,
+            &parsed_patterns(&["root//pkg:a", "mwb//lib:b", "root//pkg/...", "root//pkg:a"]),
+        );
+
+        let expanded = expanded_events(&events);
+        assert_eq!(expanded.len(), 3);
+        let children_of = |pattern: &str| {
+            expanded
+                .iter()
+                .find(|event| event.id == Some(pattern_expanded_id(vec![pattern.to_owned()])))
+                .unwrap_or_else(|| panic!("no PatternExpanded for {pattern}"))
+                .children
+                .clone()
+        };
+        assert_eq!(
+            children_of("root//pkg:a"),
+            vec![target_configured_id("//pkg:a".to_owned())]
+        );
+        assert_eq!(
+            children_of("mwb//lib:b"),
+            vec![target_configured_id("@mwb//lib:b".to_owned())]
+        );
+        assert!(children_of("root//pkg/...").is_empty());
+
+        // A pattern already expanded is not expanded again.
+        let parsed_again = converter.convert(3, &parsed_patterns(&["root//pkg:a"]));
+        assert!(expanded_events(&parsed_again).is_empty());
+    }
+
+    #[test]
+    fn build_without_argfile_does_not_expand_parsed_patterns() {
+        let mut converter = BazelEventConverter::default();
+        converter.convert(
+            1,
+            &trace_event(buck2_data::buck_event::Data::SpanStart(
+                buck2_data::SpanStartEvent {
+                    data: Some(buck2_data::span_start_event::Data::Command(
+                        buck2_data::CommandStart {
+                            cli_args: vec![
+                                "buck2".to_owned(),
+                                "build".to_owned(),
+                                "//pkg:a".to_owned(),
+                            ],
+                            data: Some(buck2_data::command_start::Data::Build(
+                                buck2_data::BuildCommandStart {},
+                            )),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            )),
+        );
+        let events = converter.convert(2, &parsed_patterns(&["root//pkg:a"]));
+        assert!(expanded_events(&events).is_empty());
+    }
+
+    #[test]
+    fn argfile_test_keeps_its_per_test_expansion() {
+        let mut converter = BazelEventConverter::default();
+        converter.convert(1, &argfile_command_start("test"));
+        let events = converter.convert(2, &parsed_patterns(&["root//pkg:a_test"]));
+        assert!(expanded_events(&events).is_empty());
     }
 
     #[test]
