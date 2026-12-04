@@ -448,6 +448,10 @@ fn should_send_event_data(
                 Some(Data::StreamingOutput(..)) => true,
                 #[cfg(not(fbcode_build))]
                 Some(Data::ActionError(..)) => true,
+                // The Bazel converter turns each into a BES Fetch, which BuildBuddy lists on an
+                // invocation's Fetch tab; without it here the converter never sees one.
+                #[cfg(not(fbcode_build))]
+                Some(Data::ExternalResourceFetch(..)) => true,
                 #[cfg(not(fbcode_build))]
                 Some(Data::DiceStateSnapshot(..)) if preserve_bazel_logs => true,
                 Some(Data::RageResult(..)) => true,
@@ -1034,6 +1038,24 @@ mod tests {
             &schedule_type,
             false
         ));
+    }
+
+    #[cfg(not(fbcode_build))]
+    #[test]
+    fn bes_sink_forwards_external_resource_fetches() {
+        let schedule_type = SandcastleScheduleType::testing_empty();
+        let data = buck2_data::buck_event::Data::Instant(InstantEvent {
+            data: Some(buck2_data::instant_event::Data::ExternalResourceFetch(
+                buck2_data::ExternalResourceFetch {
+                    url: "https://example.com/file".to_owned(),
+                    downloader: buck2_data::ExternalResourceDownloader::HttpDownloader as i32,
+                    success: true,
+                },
+            )),
+        });
+
+        assert!(should_send_event_data(&data, &schedule_type, false, true));
+        assert!(should_send_event_data(&data, &schedule_type, false, false));
     }
 
     #[cfg(not(fbcode_build))]
