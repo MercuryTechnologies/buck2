@@ -14589,6 +14589,39 @@ mod tests {
             Result<re_grpc_proto::build::bazel::remote::execution::v2::GetTreeResponse, tonic::Status>,
         >;
 
+        type GetChunkMappingStream = futures::stream::BoxStream<
+            'static,
+            Result<
+                re_grpc_proto::build::bazel::remote::execution::v2::GetChunkMappingResponse,
+                tonic::Status,
+            >,
+        >;
+
+        async fn get_chunk_mapping(
+            &self,
+            _request: tonic::Request<
+                re_grpc_proto::build::bazel::remote::execution::v2::GetChunkMappingRequest,
+            >,
+        ) -> Result<tonic::Response<Self::GetChunkMappingStream>, tonic::Status> {
+            Err(tonic::Status::unimplemented("GetChunkMapping"))
+        }
+
+        async fn register_chunk_mapping(
+            &self,
+            _request: tonic::Request<
+                tonic::Streaming<
+                    re_grpc_proto::build::bazel::remote::execution::v2::RegisterChunkMappingRequest,
+                >,
+            >,
+        ) -> Result<
+            tonic::Response<
+                re_grpc_proto::build::bazel::remote::execution::v2::RegisterChunkMappingResponse,
+            >,
+            tonic::Status,
+        > {
+            Err(tonic::Status::unimplemented("RegisterChunkMapping"))
+        }
+
         async fn find_missing_blobs(
             &self,
             request: tonic::Request<FindMissingBlobsRequest>,

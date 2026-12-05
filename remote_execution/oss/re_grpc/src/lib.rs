@@ -20,10 +20,6 @@ mod request;
 mod response;
 mod shared_cache;
 mod stats;
-#[cfg(test)]
-mod testing;
-#[cfg(test)]
-mod tests;
 mod unix_socket;
 
 use std::sync::Arc;

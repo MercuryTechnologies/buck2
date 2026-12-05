@@ -1877,6 +1877,7 @@ mod tests {
     use buck2_data::SpanEndEvent;
     use buck2_data::SpanStartEvent;
     use buck2_error::BuckErrorOptionContext;
+    use buck2_error::internal_error;
     use buck2_event_observer::span_tracker::EventTimestamp;
     use buck2_events::span::SpanId;
     use dupe::Dupe;

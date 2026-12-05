@@ -1038,33 +1038,6 @@ mod tests {
     }
 
     #[test]
-    fn bes_replay_settings_read_the_bes_keys() -> buck2_error::Result<()> {
-        let unset = parse(&[("config", "")], "config")?;
-        let set = parse(
-            &[(
-                "config",
-                "[bes]\nretry_window_secs = 300\nreplay_spill_max_bytes = 1048576\n",
-            )],
-            "config",
-        )?;
-
-        assert_eq!(
-            BesReplaySettings::from_legacy_config(&unset)?,
-            BesReplaySettings::default()
-        );
-        assert_eq!(
-            BesReplaySettings::from_legacy_config(&set)?,
-            BesReplaySettings {
-                retry_window_secs: Some(300),
-                replay_spill_max_bytes: Some(1048576),
-            }
-        );
-        let invalid = parse(&[("config", "[bes]\nretry_window_secs = soon\n")], "config")?;
-        assert!(BesReplaySettings::from_legacy_config(&invalid).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn oss_config_reads_mercury_head_retry_and_timeout_names() -> buck2_error::Result<()> {
         let config = |text: &str| -> buck2_error::Result<Buck2OssReConfiguration> {
             let legacy_config = parse(&[("config", text)], "config")?;

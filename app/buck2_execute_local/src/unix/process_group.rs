@@ -359,7 +359,7 @@ mod drop_tests {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut group = ProcessCommand::new(cmd, None)
+        let mut group = ProcessCommand::new(cmd, None, false)
             .await?
             .spawn()
             .map_err(|x| x.0)
