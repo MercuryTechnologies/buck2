@@ -225,9 +225,131 @@ fn get_is_cache_hit(details: &buck2_data::CommandExecutionDetails) -> bool {
         .unwrap_or(false)
 }
 
+/// Replaces the values of the buckconfig keys that name credentials in a
+/// BuckconfigInputValues event with `<redacted>`. The event carries every `-c` on the
+/// command line and the values of the global external buckconfigs, which is where a
+/// developer's tokens and `http_headers` live, and a Buck-format stream sends it as it is.
+pub fn redact_sensitive_buckconfig_values(event: &mut buck2_data::BuckEvent) {
+    use buck2_data::buckconfig_component::Data;
+
+    let Some(buck2_data::buck_event::Data::Instant(instant)) = &mut event.data else {
+        return;
+    };
+    let Some(buck2_data::instant_event::Data::BuckconfigInputValues(values)) = &mut instant.data
+    else {
+        return;
+    };
+    for component in &mut values.components {
+        let Some(data) = component.data.as_mut() else {
+            continue;
+        };
+        let config_values = match data {
+            Data::ConfigValue(value) => std::slice::from_mut(value),
+            Data::ConfigFile(config_file) => match config_file.data.as_mut() {
+                Some(buck2_data::config_file::Data::GlobalExternalConfig(config)) => {
+                    config.values.as_mut_slice()
+                }
+                _ => continue,
+            },
+            Data::GlobalExternalConfigFile(config) => config.values.as_mut_slice(),
+        };
+        for value in config_values {
+            if is_sensitive_buckconfig_value(value) {
+                value.value = "<redacted>".to_owned();
+            }
+        }
+    }
+}
+
+fn is_sensitive_buckconfig_value(value: &buck2_data::ConfigValue) -> bool {
+    let section = value.section.to_ascii_lowercase();
+    let key = value.key.to_ascii_lowercase();
+    section.contains("credential")
+        || section.contains("secret")
+        || section.contains("token")
+        || key.contains("credential")
+        || key.contains("password")
+        || key.contains("secret")
+        || key.contains("token")
+        || key.contains("api_key")
+        || key.contains("api-key")
+        || key == "header"
+        || key == "http_headers"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_values_of_the_buckconfig_are_redacted() {
+        let value = |section: &str, key: &str, value: &str| buck2_data::ConfigValue {
+            section: section.to_owned(),
+            key: key.to_owned(),
+            value: value.to_owned(),
+            cell: None,
+            is_cli: true,
+        };
+        let component = |value| buck2_data::BuckconfigComponent {
+            data: Some(buck2_data::buckconfig_component::Data::ConfigValue(value)),
+        };
+        let mut event = buck2_data::BuckEvent {
+            data: Some(buck2_data::buck_event::Data::Instant(
+                buck2_data::InstantEvent {
+                    data: Some(buck2_data::instant_event::Data::BuckconfigInputValues(
+                        buck2_data::BuckconfigInputValues {
+                            components: vec![
+                                component(value("buck2_re_client", "http_headers", "x-api-key:k")),
+                                component(value("bes", "header", "authorization=Bearer t")),
+                                component(value("auth", "api_key", "k")),
+                                component(value("build", "execution_platforms", "root//:p")),
+                                buck2_data::BuckconfigComponent {
+                                    data: Some(
+                                        buck2_data::buckconfig_component::Data::GlobalExternalConfigFile(
+                                            buck2_data::GlobalExternalConfig {
+                                                values: vec![value("github", "token", "ghp")],
+                                                origin_path: "~/.buckconfig.local".to_owned(),
+                                            },
+                                        ),
+                                    ),
+                                },
+                            ],
+                        },
+                    )),
+                },
+            )),
+            ..Default::default()
+        };
+        redact_sensitive_buckconfig_values(&mut event);
+        let Some(buck2_data::buck_event::Data::Instant(instant)) = event.data else {
+            panic!("not an instant event");
+        };
+        let Some(buck2_data::instant_event::Data::BuckconfigInputValues(values)) = instant.data
+        else {
+            panic!("not buckconfig values");
+        };
+        let sent: Vec<String> = values
+            .components
+            .into_iter()
+            .flat_map(|component| match component.data {
+                Some(buck2_data::buckconfig_component::Data::ConfigValue(v)) => vec![v.value],
+                Some(buck2_data::buckconfig_component::Data::GlobalExternalConfigFile(c)) => {
+                    c.values.into_iter().map(|v| v.value).collect()
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                "<redacted>",
+                "<redacted>",
+                "<redacted>",
+                "root//:p",
+                "<redacted>"
+            ]
+        );
+    }
 
     fn target_patterns_event(patterns: &[String]) -> buck2_data::BuckEvent {
         buck2_data::BuckEvent {

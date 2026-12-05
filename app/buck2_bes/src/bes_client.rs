@@ -63,6 +63,7 @@ use crate::bazel_converter::BesRemoteServices;
 use crate::bazel_converter::encode_bep_event;
 use crate::bazel_converter::interrupted_finish_event;
 use crate::drain::DrainReport;
+use crate::filter::redact_sensitive_buckconfig_values;
 use crate::filter::should_send_event_data;
 use crate::filter::split_target_patterns;
 use crate::spool::DEFAULT_SPOOL_MAX_BYTES;
@@ -779,7 +780,8 @@ impl<'a> Pass<'a> {
         if !should_send_event_data(data, true, self.converter.is_some()) {
             return Ok(());
         }
-        let parsed = ParsedMessage::from_event(*event);
+        let mut parsed = ParsedMessage::from_event(*event);
+        redact_sensitive_buckconfig_values(&mut parsed.buck_event);
         // The daemon's dispatcher in buck2_server's daemon/state.rs sends events outside any
         // command under the nil trace ID.
         if parsed.is_daemon_scoped {
