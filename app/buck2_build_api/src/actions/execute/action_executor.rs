@@ -1215,8 +1215,7 @@ mod tests {
         // Both sides of the small/large boundary.
         for n in [2, SMALL_OUTPUTS_MAX + 3] {
             let names: Vec<String> = (0..n).map(|i| format!("out/{i}")).collect();
-            let declared: BuckMutInsertionMap<_, _> =
-                names.iter().map(|n| entry(n, n)).collect();
+            let declared: BuckMutInsertionMap<_, _> = names.iter().map(|n| entry(n, n)).collect();
             let executed: BuckMutInsertionMap<_, _> =
                 names.iter().rev().map(|n| entry(n, n)).collect();
             assert_eq!(
@@ -1227,7 +1226,10 @@ mod tests {
             let mut changed = declared.clone();
             let (path, value) = entry(&names[0], "other");
             changed.insert(path, value);
-            assert_ne!(ActionOutputs::new(declared.clone()), ActionOutputs::new(changed));
+            assert_ne!(
+                ActionOutputs::new(declared.clone()),
+                ActionOutputs::new(changed)
+            );
             let mut fewer = declared.clone();
             fewer.shift_remove_index(fewer.len() - 1);
             assert_ne!(ActionOutputs::new(declared), ActionOutputs::new(fewer));

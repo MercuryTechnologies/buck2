@@ -254,7 +254,11 @@ mod tests {
         match &event.data {
             Some(buck2_data::buck_event::Data::Instant(buck2_data::InstantEvent {
                 data: Some(buck2_data::instant_event::Data::TargetPatterns(parsed)),
-            })) => parsed.target_patterns.iter().map(|p| p.value.clone()).collect(),
+            })) => parsed
+                .target_patterns
+                .iter()
+                .map(|p| p.value.clone())
+                .collect(),
             other => panic!("not a TargetPatterns event: {other:?}"),
         }
     }

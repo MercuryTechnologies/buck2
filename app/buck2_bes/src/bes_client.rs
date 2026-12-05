@@ -61,10 +61,10 @@ use tonic::transport::Identity;
 use crate::bazel_converter::BazelEventConverter;
 use crate::bazel_converter::BesRemoteServices;
 use crate::bazel_converter::encode_bep_event;
-use crate::filter::split_target_patterns;
 use crate::bazel_converter::interrupted_finish_event;
 use crate::drain::DrainReport;
 use crate::filter::should_send_event_data;
+use crate::filter::split_target_patterns;
 use crate::spool::DEFAULT_SPOOL_MAX_BYTES;
 use crate::spool::SpoolGap;
 use crate::spool::SpoolItem;
@@ -178,7 +178,10 @@ impl CasUri {
         }
         Some(Self {
             authority: target.to_owned(),
-            instance_name: instance_name.unwrap_or_default().trim_matches('/').to_owned(),
+            instance_name: instance_name
+                .unwrap_or_default()
+                .trim_matches('/')
+                .to_owned(),
         })
     }
 
@@ -188,7 +191,10 @@ impl CasUri {
         } else {
             format!("{}/", self.instance_name)
         };
-        format!("bytestream://{}/{prefix}blobs/{hash}/{size}", self.authority)
+        format!(
+            "bytestream://{}/{prefix}blobs/{hash}/{size}",
+            self.authority
+        )
     }
 
     /// Gives a test output file that carries only a digest the URI that names it in the CAS.

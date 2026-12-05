@@ -6315,7 +6315,9 @@ fn add_command_kind_profile_args(
         buck2_data::command_execution_kind::Command::RemoteCommand(command) => {
             json_arg_non_empty(args, "action_digest", &command.action_digest);
             json_arg_bool(args, "cache_hit", command.cache_hit);
-            if let Ok(cache_hit_type) = buck2_data::RemoteCommandOrigin::try_from(command.cache_hit_type) {
+            if let Ok(cache_hit_type) =
+                buck2_data::RemoteCommandOrigin::try_from(command.cache_hit_type)
+            {
                 json_arg_non_empty(args, "cache_hit_type", cache_hit_type.as_str_name());
             }
             json_arg_duration_ms(args, "remote_queue_time_ms", command.queue_time.as_ref());

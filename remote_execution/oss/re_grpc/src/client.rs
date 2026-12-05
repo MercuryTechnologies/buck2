@@ -2740,10 +2740,12 @@ fn validate_remote_cache_chunking_enabled(
 /// Lower-case hex of a digest. The `digest` crate's output arrays no longer implement `LowerHex`.
 fn lower_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 /// `into_map` and `into_try_map` on a `Vec`, which gazebo's prelude used to provide before upstream

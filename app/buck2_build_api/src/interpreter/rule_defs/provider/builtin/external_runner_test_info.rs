@@ -29,9 +29,9 @@ use starlark::values::StringValue;
 use starlark::values::Trace;
 use starlark::values::TypeOf;
 use starlark::values::ValueOf;
-use starlark::values::int::IntView;
 use starlark::values::ValueTyped;
 use starlark::values::dict::StarlarkDict;
+use starlark::values::int::IntView;
 use starlark::values::list_or_tuple::StarlarkListOrTuple;
 use starlark::values::none::NoneType;
 use starlark::values::string::StarlarkStr;
@@ -499,7 +499,10 @@ fn external_runner_test_info_creator(globals: &mut GlobalsBuilder) {
             'v,
             Either<NoneType, bool>,
         >,
-        #[starlark(require = named, default = NoneType)] timeout_ms: ValueOf<'v, Either<NoneType, IntView<'v>>>,
+        #[starlark(require = named, default = NoneType)] timeout_ms: ValueOf<
+            'v,
+            Either<NoneType, IntView<'v>>,
+        >,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<ValueOf<'v, ExternalRunnerTestInfo<'v>>> {
         let group = exec_group

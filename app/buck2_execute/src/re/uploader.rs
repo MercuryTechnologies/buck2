@@ -8,10 +8,10 @@
  * above-listed licenses.
  */
 
-use std::sync::Mutex;
-use std::sync::LazyLock;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::LazyLock;
+use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -755,10 +755,7 @@ fn add_injected_missing_digests<'a>(
         input_digests: &BuckMutSet<&'a TrackedFileDigest>,
         digest: &TDigest,
     ) -> Option<&'a TrackedFileDigest> {
-        input_digests
-            .iter()
-            .find(|i| i.to_re() == *digest)
-            .copied()
+        input_digests.iter().find(|i| i.to_re() == *digest).copied()
     }
 
     fn add_digests_once<'a>(

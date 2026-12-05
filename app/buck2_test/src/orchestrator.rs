@@ -3178,7 +3178,10 @@ impl TestExecutor {
     pub fn allow_cache_upload(&self) -> bool {
         match &self.executor_config.executor {
             Executor::RemoteEnabled(options) => {
-                matches!(options.cache_upload_behavior, CacheUploadBehavior::Enabled { .. })
+                matches!(
+                    options.cache_upload_behavior,
+                    CacheUploadBehavior::Enabled { .. }
+                )
             }
             Executor::Local(_) | Executor::None => false,
         }

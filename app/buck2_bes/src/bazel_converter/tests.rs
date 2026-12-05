@@ -4672,11 +4672,7 @@ fn command_profile_includes_buck_spans_and_lanes() {
         buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
             data: Some(buck2_data::span_start_event::Data::Command(
                 buck2_data::CommandStart {
-                    cli_args: vec![
-                        "buck2".to_owned(),
-                        "build".to_owned(),
-                        "//:main".to_owned(),
-                    ],
+                    cli_args: vec!["buck2".to_owned(), "build".to_owned(), "//:main".to_owned()],
                     data: Some(buck2_data::command_start::Data::Build(
                         buck2_data::BuildCommandStart {},
                     )),
@@ -4871,8 +4867,8 @@ fn command_profile_includes_buck_spans_and_lanes() {
                                                 platform: Some(re_platform),
                                                 persistent_worker: false,
                                             }),
-                                            cache_hit_type: buck2_data::RemoteCommandOrigin::Executed
-                                                as i32,
+                                            cache_hit_type:
+                                                buck2_data::RemoteCommandOrigin::Executed as i32,
                                             remote_dep_file_key: None,
                                             materialized_inputs_for_failed: Vec::new(),
                                             materialized_outputs_for_failed_actions: Vec::new(),
@@ -4894,61 +4890,47 @@ fn command_profile_includes_buck_spans_and_lanes() {
                                     seconds: 0,
                                     nanos: 2_000_000,
                                 }),
-                                remote_execution_timing: Some(
-                                    buck2_data::RemoteExecutionTiming {
-                                        worker: "executor-1".to_owned(),
-                                        queued_timestamp: Some(prost_types::Timestamp {
+                                remote_execution_timing: Some(buck2_data::RemoteExecutionTiming {
+                                    worker: "executor-1".to_owned(),
+                                    queued_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 13_000_000,
+                                    }),
+                                    worker_start_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 15_000_000,
+                                    }),
+                                    input_fetch_start_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 16_000_000,
+                                    }),
+                                    input_fetch_completed_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 18_000_000,
+                                    }),
+                                    execution_start_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 19_000_000,
+                                    }),
+                                    execution_completed_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 27_000_000,
+                                    }),
+                                    output_upload_start_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 27_000_000,
+                                    }),
+                                    output_upload_completed_timestamp: Some(
+                                        prost_types::Timestamp {
                                             seconds: 1,
-                                            nanos: 13_000_000,
-                                        }),
-                                        worker_start_timestamp: Some(prost_types::Timestamp {
-                                            seconds: 1,
-                                            nanos: 15_000_000,
-                                        }),
-                                        input_fetch_start_timestamp: Some(
-                                            prost_types::Timestamp {
-                                                seconds: 1,
-                                                nanos: 16_000_000,
-                                            },
-                                        ),
-                                        input_fetch_completed_timestamp: Some(
-                                            prost_types::Timestamp {
-                                                seconds: 1,
-                                                nanos: 18_000_000,
-                                            },
-                                        ),
-                                        execution_start_timestamp: Some(
-                                            prost_types::Timestamp {
-                                                seconds: 1,
-                                                nanos: 19_000_000,
-                                            },
-                                        ),
-                                        execution_completed_timestamp: Some(
-                                            prost_types::Timestamp {
-                                                seconds: 1,
-                                                nanos: 27_000_000,
-                                            },
-                                        ),
-                                        output_upload_start_timestamp: Some(
-                                            prost_types::Timestamp {
-                                                seconds: 1,
-                                                nanos: 27_000_000,
-                                            },
-                                        ),
-                                        output_upload_completed_timestamp: Some(
-                                            prost_types::Timestamp {
-                                                seconds: 1,
-                                                nanos: 30_000_000,
-                                            },
-                                        ),
-                                        worker_completed_timestamp: Some(
-                                            prost_types::Timestamp {
-                                                seconds: 1,
-                                                nanos: 31_000_000,
-                                            },
-                                        ),
-                                    },
-                                ),
+                                            nanos: 30_000_000,
+                                        },
+                                    ),
+                                    worker_completed_timestamp: Some(prost_types::Timestamp {
+                                        seconds: 1,
+                                        nanos: 31_000_000,
+                                    }),
+                                }),
                                 ..Default::default()
                             }),
                             ..Default::default()
@@ -5934,8 +5916,7 @@ fn convert_through_end_of_results(
     events
 }
 
-const LCOV_DIGEST: &str =
-    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:42";
+const LCOV_DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:42";
 
 fn test_output_file(path: &str, digest: &str, size_bytes: u64) -> buck2_data::TestOutputFile {
     buck2_data::TestOutputFile {
@@ -5956,8 +5937,8 @@ fn test_result_outputs(
         1,
         &trace_event(buck2_data::buck_event::Data::SpanEnd(
             buck2_data::SpanEndEvent {
-                data: Some(buck2_data::span_end_event::Data::TestRun(
-                    Box::new(buck2_data::TestRunEnd {
+                data: Some(buck2_data::span_end_event::Data::TestRun(Box::new(
+                    buck2_data::TestRunEnd {
                         suite: Some(buck2_data::TestSuite {
                             suite_name: "suite".to_owned(),
                             test_names: Vec::new(),
@@ -5977,8 +5958,8 @@ fn test_result_outputs(
                         }),
                         output_files,
                         ..Default::default()
-                    }),
-                )),
+                    },
+                ))),
                 ..Default::default()
             },
         )),
@@ -6068,10 +6049,8 @@ fn test_result_lists_every_output_with_upload_test_outputs() {
 
 #[test]
 fn test_result_lists_only_the_coverage_report_without_upload_test_outputs() {
-    let mut converter = BazelEventConverter::new_with_options(
-        std::iter::empty::<(String, String)>(),
-        true,
-    );
+    let mut converter =
+        BazelEventConverter::new_with_options(std::iter::empty::<(String, String)>(), true);
     converter.set_upload_test_outputs(false);
 
     let outputs = test_result_outputs(

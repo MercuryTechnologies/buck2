@@ -45,7 +45,6 @@ use buck2_common::io::trace::TracingIoProvider;
 use buck2_common::legacy_configs::cells::BuckConfigBasedCells;
 use buck2_common::legacy_configs::configs::LegacyBuckConfig;
 use buck2_common::legacy_configs::key::BuckconfigKeyRef;
-use buck2_fs::paths::abs_path::AbsPathBuf;
 use buck2_common::legacy_configs::parse_buckconfig_metadata;
 use buck2_common::manifold::SharedManifoldClient;
 use buck2_common::sqlite::sqlite_db::SqliteDb;
@@ -111,6 +110,7 @@ use buck2_file_watcher::ignores::FileWatcherIgnores;
 use buck2_fs::cwd::WorkingDirectory;
 use buck2_fs::paths::abs_norm_path::AbsNormPath;
 use buck2_fs::paths::abs_norm_path::AbsNormPathBuf;
+use buck2_fs::paths::abs_path::AbsPathBuf;
 use buck2_fs::paths::file_name::FileName;
 use buck2_fs::paths::file_name::FileNameBuf;
 use buck2_fs::paths::forward_rel_path::ForwardRelativePath;
@@ -2997,7 +2997,6 @@ async fn http_client_from_startup_config(
 
     Ok(builder)
 }
-
 
 /// The forwarder the old in-daemon Build Event Service sink became: `[bes] backend` or
 /// `[bes] connection` in the root buckconfig turns it on, as they turned the sink on, and the

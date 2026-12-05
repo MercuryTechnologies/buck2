@@ -76,12 +76,18 @@ mod tests {
 
     #[test]
     fn cache_hit_presence_check_parses_its_three_values_and_nothing_else() {
-        assert_eq!("all".parse::<CacheHitPresenceCheck>().unwrap(), CacheHitPresenceCheck::All);
+        assert_eq!(
+            "all".parse::<CacheHitPresenceCheck>().unwrap(),
+            CacheHitPresenceCheck::All
+        );
         assert_eq!(
             "streams".parse::<CacheHitPresenceCheck>().unwrap(),
             CacheHitPresenceCheck::Streams
         );
-        assert_eq!("off".parse::<CacheHitPresenceCheck>().unwrap(), CacheHitPresenceCheck::Off);
+        assert_eq!(
+            "off".parse::<CacheHitPresenceCheck>().unwrap(),
+            CacheHitPresenceCheck::Off
+        );
         assert!("none".parse::<CacheHitPresenceCheck>().is_err());
         assert_eq!(CacheHitPresenceCheck::default(), CacheHitPresenceCheck::All);
     }

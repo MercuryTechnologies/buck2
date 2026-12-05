@@ -57,7 +57,6 @@ pub struct RunActionKnobs {
     /// the action next executes. Set by `[buck2] dep_file_upload_after_cache_hit = false`.
     pub skip_dep_file_upload_after_cache_hit: bool,
 
-
     /// `dep_files.cross_config_lookup_on_stale_entry`.
     pub cross_config_lookup_on_stale_entry: bool,
 

@@ -57,11 +57,11 @@ use buck2_event_observer::invocation_stats::InvocationStats;
 use buck2_events::BuckEvent;
 use buck2_events::daemon_id::DaemonId;
 use buck2_events::metadata;
-use buck2_events::sink::remote::ScribeConfig;
 #[cfg(not(fbcode_build))]
 use buck2_events::sink::otel::CriticalPath;
 #[cfg(not(fbcode_build))]
 use buck2_events::sink::otel::new_otel_event_sink_if_enabled;
+use buck2_events::sink::remote::ScribeConfig;
 use buck2_events::sink::remote::new_remote_event_sink_if_enabled;
 use buck2_fs::error::IoResultExt;
 use buck2_fs::fs_util;

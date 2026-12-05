@@ -2015,7 +2015,11 @@ impl Action for RunAction {
 /// `skip_after_cache_hit`, a result the action cache served does not: the executor that
 /// produced it seeded the entry when it ran, and the upload's existence check would
 /// otherwise cost one action-cache lookup per hit.
-fn upload_dep_file(supports_remote_dep_files: bool, skip_after_cache_hit: bool, action_cache_hit: bool) -> bool {
+fn upload_dep_file(
+    supports_remote_dep_files: bool,
+    skip_after_cache_hit: bool,
+    action_cache_hit: bool,
+) -> bool {
     supports_remote_dep_files && !(skip_after_cache_hit && action_cache_hit)
 }
 

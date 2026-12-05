@@ -196,9 +196,9 @@ pub fn value_holds_digest(value: &ArtifactValue, digest: &FileDigest) -> bool {
         return true;
     }
     match value.entry() {
-        DirectoryEntry::Dir(d) => d.unordered_walk_leaves().without_paths().any(|leaf| {
-            matches!(leaf, ActionDirectoryMember::File(f) if f.digest.data() == digest)
-        }),
+        DirectoryEntry::Dir(d) => d.unordered_walk_leaves().without_paths().any(
+            |leaf| matches!(leaf, ActionDirectoryMember::File(f) if f.digest.data() == digest),
+        ),
         DirectoryEntry::Leaf(_) => false,
     }
 }

@@ -20,17 +20,17 @@ use buck2_build_signals::env::NodeDuration;
 use buck2_build_signals::env::WaitingData;
 use buck2_common::events::HasEvents;
 use buck2_common::file_ops::metadata::FileDigest;
-use buck2_directory::directory::directory::Directory;
-use buck2_directory::directory::directory_iterator::DirectoryIterator;
-use buck2_core::fs::project_rel_path::ProjectRelativePathBuf;
 use buck2_core::deferred::base_deferred_key::BaseDeferredKey;
 use buck2_core::execution_types::execution_group::ExecutionGroup;
 use buck2_core::fs::artifact_path_resolver::ArtifactFs;
+use buck2_core::fs::project_rel_path::ProjectRelativePathBuf;
 use buck2_data::ActionErrorDiagnostics;
 use buck2_data::ActionSubErrors;
 use buck2_data::ToProtoMessage;
 use buck2_data::get_action_digest;
 use buck2_data::timing::Micros;
+use buck2_directory::directory::directory::Directory;
+use buck2_directory::directory::directory_iterator::DirectoryIterator;
 use buck2_error::BuckErrorContext;
 use buck2_event_observer::action_util::get_execution_time_ms;
 use buck2_events::dispatch::async_record_root_spans;
@@ -45,8 +45,8 @@ use buck2_execute::execute::result::command_execution_error_proto;
 use buck2_execute::materialize::materializer::HasMaterializer;
 use buck2_execute::materialize::materializer::MaterializationPurpose;
 use buck2_execute::materialize::materializer::MaterializeRequest;
-use buck2_execute::materialize::materializer::ReadLease;
 use buck2_execute::materialize::materializer::ReLostInput;
+use buck2_execute::materialize::materializer::ReadLease;
 use buck2_execute::output_size::OutputSize;
 use buck2_hash::BuckMutInsertionMap;
 use buck2_interpreter::print_handler::EventDispatcherPrintHandler;
@@ -659,13 +659,9 @@ async fn execute_with_lost_input_rewind_request(
 
     let execute_result = match execute_result {
         Ok(result) => Ok(result),
-        Err(error) => Err(add_lost_input_rewind_request(
-            ctx,
-            action.key(),
-            &ensured_inputs,
-            error,
-        )
-        .await),
+        Err(error) => {
+            Err(add_lost_input_rewind_request(ctx, action.key(), &ensured_inputs, error).await)
+        }
     };
 
     (execute_result, command_reports)

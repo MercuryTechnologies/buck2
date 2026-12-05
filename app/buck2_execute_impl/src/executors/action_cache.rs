@@ -146,7 +146,6 @@ async fn query_action_cache_and_download_result(
     )
     .await;
 
-
     if let Err(e) = &action_cache_response
         && skips_unavailable_cache(remote_cache_unavailable_fallback, &digest, e)
     {

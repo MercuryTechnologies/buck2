@@ -8,13 +8,13 @@
  * above-listed licenses.
  */
 
-use std::sync::LazyLock;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -741,7 +741,9 @@ struct MissingCasDigests(Mutex<BuckMutSet<TDigest>>);
 
 impl MissingCasDigests {
     fn lock(&self) -> std::sync::MutexGuard<'_, BuckMutSet<TDigest>> {
-        self.0.lock().expect("missing CAS digest mutex was poisoned")
+        self.0
+            .lock()
+            .expect("missing CAS digest mutex was poisoned")
     }
 
     fn record(&self, digest: TDigest) {
@@ -1308,20 +1310,19 @@ impl RemoteExecutionClientImpl {
             };
 
             #[cfg(not(fbcode_build))]
-            let client =
-                {
-                    with_error_handler(
-                        op_name,
-                        "<none>",
-                        connect_within(
-                            static_metadata.0.connect_timeout(),
-                            // Lab's client reads `[buck2_re_client] digest_algorithms` itself, and
-                            // checks them against the server's capabilities when it connects.
-                            REClientBuilder::build_and_connect(&static_metadata.0),
-                        )
-                        .await,
-                    )?
-                };
+            let client = {
+                with_error_handler(
+                    op_name,
+                    "<none>",
+                    connect_within(
+                        static_metadata.0.connect_timeout(),
+                        // Lab's client reads `[buck2_re_client] digest_algorithms` itself, and
+                        // checks them against the server's capabilities when it connects.
+                        REClientBuilder::build_and_connect(&static_metadata.0),
+                    )
+                    .await,
+                )?
+            };
 
             let respect_file_symlinks = {
                 #[cfg(fbcode_build)]
@@ -2866,7 +2867,11 @@ mod tests {
             None
         );
         assert_eq!(
-            missing.referenced_by(&action_result_with_streams(output_file, stdout, stderr.clone())),
+            missing.referenced_by(&action_result_with_streams(
+                output_file,
+                stdout,
+                stderr.clone()
+            )),
             Some(stderr)
         );
     }

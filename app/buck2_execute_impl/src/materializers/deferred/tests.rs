@@ -194,9 +194,9 @@ pub(crate) mod state_machine {
     use buck2_execute::directory::ActionSharedDirectory;
     use buck2_execute::directory::INTERNER;
     use buck2_execute::execute::blocking::IoRequest;
-    use buck2_fs::fs_util::DiskSpaceStats;
     use buck2_execute::re::uploader::UploadContents;
     use buck2_execute::re::uploader::Uploader;
+    use buck2_fs::fs_util::DiskSpaceStats;
     use buck2_fs::fs_util::ReadDir;
     use buck2_fs::fs_util::disk_space_stats;
     use buck2_fs::fs_util::uncategorized as fs_util;

@@ -28,8 +28,8 @@ use buck2_test_api::data::TEST_OUTPUTS_DIR_NAME;
 use buck2_test_api::data::TestResult;
 use buck2_test_api::data::TestStage;
 use buck2_test_api::data::TestStatus;
-use buck2_test_api::environment::build_test_env;
 use buck2_test_api::environment::TestEnvironment;
+use buck2_test_api::environment::build_test_env;
 use buck2_test_api::grpc::TestOrchestratorClient;
 use clap::Parser;
 use futures::StreamExt;
@@ -329,7 +329,11 @@ mod tests {
         let declared = declared.expect("asked for an output dir");
         assert_eq!(declared.name.as_str(), "test_outputs");
         assert!(declared.remote_storage_config.supports_remote);
-        match &env.get("TEST_UNDECLARED_OUTPUTS_DIR").expect("the variable is set").content {
+        match &env
+            .get("TEST_UNDECLARED_OUTPUTS_DIR")
+            .expect("the variable is set")
+            .content
+        {
             ArgValueContent::DeclaredOutput(output) => assert_eq!(output, &declared.name),
             other => panic!("the variable should name the declared output, got {other}"),
         }
@@ -345,7 +349,11 @@ mod tests {
             Vec::new(),
             true,
         );
-        match &env.get("TEST_UNDECLARED_OUTPUTS_DIR").expect("the variable is set").content {
+        match &env
+            .get("TEST_UNDECLARED_OUTPUTS_DIR")
+            .expect("the variable is set")
+            .content
+        {
             ArgValueContent::ExternalRunnerSpecValue(ExternalRunnerSpecValue::Verbatim(v)) => {
                 assert_eq!(v, "/elsewhere")
             }

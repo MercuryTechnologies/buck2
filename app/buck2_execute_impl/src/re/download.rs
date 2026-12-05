@@ -47,13 +47,13 @@ use buck2_execute::execute::manager::CommandExecutionManagerExt;
 use buck2_execute::execute::manager::CommandExecutionManagerWithClaim;
 use buck2_execute::execute::output::CommandStdStreams;
 use buck2_execute::execute::request::CommandExecutionOutput;
-use buck2_execute::knobs::CacheHitPresenceCheck;
 use buck2_execute::execute::request::CommandExecutionOutputRef;
 use buck2_execute::execute::request::CommandExecutionPaths;
 use buck2_execute::execute::request::CommandExecutionRequest;
 use buck2_execute::execute::result::CommandExecutionErrorType;
 use buck2_execute::execute::result::CommandExecutionMetadata;
 use buck2_execute::execute::result::CommandExecutionResult;
+use buck2_execute::knobs::CacheHitPresenceCheck;
 use buck2_execute::materialize::materializer::CasDownloadInfo;
 use buck2_execute::materialize::materializer::DeclareArtifactPayload;
 use buck2_execute::materialize::materializer::MaterializationPurpose;
@@ -470,7 +470,10 @@ impl CasDownloader<'_> {
         };
 
         if self.missing_cas_as_cache_miss {
-            let missing_digest = match self.missing_declared_artifact_digest(&artifacts, &info, output_spec).await {
+            let missing_digest = match self
+                .missing_declared_artifact_digest(&artifacts, &info, output_spec)
+                .await
+            {
                 Ok(missing_digest) => missing_digest,
                 Err(error) => {
                     return ControlFlow::Break(DownloadResult::Result(manager.error(
@@ -890,7 +893,11 @@ mod tests {
         digests
             .into_iter()
             .map(|digest| {
-                let ttl = if held.contains(&digest) { 3 * 60 * 60 } else { 0 };
+                let ttl = if held.contains(&digest) {
+                    3 * 60 * 60
+                } else {
+                    0
+                };
                 let expires = buck2_execute::re::ttl::re_expiration_from_ttl(asked, ttl, &digest);
                 (digest, expires)
             })
@@ -1067,7 +1074,10 @@ mod tests {
         assert!(value.deps().is_some());
 
         let hit = cache_hit(remote_execution::TActionResult2::default());
-        assert_eq!(cache_hit_cas_digests([&value], &hit, CacheHitPresenceCheck::All), Vec::<TDigest>::new());
+        assert_eq!(
+            cache_hit_cas_digests([&value], &hit, CacheHitPresenceCheck::All),
+            Vec::<TDigest>::new()
+        );
         Ok(())
     }
 }

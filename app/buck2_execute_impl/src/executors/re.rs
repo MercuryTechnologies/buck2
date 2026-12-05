@@ -484,12 +484,7 @@ impl ReExecutor {
             let mut retried_missing_cas_inputs = false;
             let response = loop {
                 manager = self
-                    .upload(
-                        manager,
-                        &identity,
-                        &action_and_blobs.blobs,
-                        request.paths(),
-                    )
+                    .upload(manager, &identity, &action_and_blobs.blobs, request.paths())
                     .await?;
 
                 manager = if let (Some(worker), Some(worker_tool_init_action)) =

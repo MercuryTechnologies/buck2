@@ -602,12 +602,12 @@ fn set_action_network_access(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
     use buck2_core::execution_types::executor_config::OutputPathsBehavior;
     use buck2_core::execution_types::executor_config::RePlatformFields;
     use buck2_core::fs::project_rel_path::ProjectRelativePath;
-    use remote_execution as RE;
-
     use prost::Message;
+    use remote_execution as RE;
 
     use super::*;
 
