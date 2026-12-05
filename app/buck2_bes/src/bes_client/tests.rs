@@ -703,6 +703,139 @@ async fn a_stream_the_server_refuses_for_good_is_not_sent_again() {
     }
 }
 
+/// A server that refuses every stream, and records the `authorization` each one carried.
+struct BesThatRefusesEveryCredential {
+    authorizations: Arc<Mutex<Vec<String>>>,
+}
+
+#[tonic::async_trait]
+impl PublishBuildEvent for BesThatRefusesEveryCredential {
+    async fn publish_lifecycle_event(
+        &self,
+        _request: tonic::Request<PublishLifecycleEventRequest>,
+    ) -> Result<tonic::Response<()>, Status> {
+        Err(Status::unauthenticated("refused by the test server"))
+    }
+
+    type PublishBuildToolEventStreamStream =
+        ReceiverStream<Result<PublishBuildToolEventStreamResponse, Status>>;
+
+    async fn publish_build_tool_event_stream(
+        &self,
+        request: tonic::Request<tonic::Streaming<PublishBuildToolEventStreamRequest>>,
+    ) -> Result<tonic::Response<Self::PublishBuildToolEventStreamStream>, Status> {
+        let authorization = request
+            .metadata()
+            .get("authorization")
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        self.authorizations.lock().unwrap().push(authorization);
+        Err(Status::unauthenticated("refused by the test server"))
+    }
+}
+
+/// A helper that prints a new bearer on each run: `Bearer 1`, then `Bearer 2`.
+#[cfg(unix)]
+fn counting_helper(dir: &Path) -> CredentialHelperSettings {
+    let count = dir.join("count");
+    let script = dir.join("helper.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "cat > /dev/null\nn=$(( $(cat {count} 2>/dev/null || echo 0) + 1 ))\necho $n > {count}\necho \"{{\\\"headers\\\": {{\\\"authorization\\\": [\\\"Bearer $n\\\"]}}}}\"\n",
+            count = count.display()
+        ),
+    )
+    .unwrap();
+    CredentialHelperSettings {
+        command_line: format!("/bin/sh {}", script.display()),
+        timeout: None,
+        cache_duration: None,
+    }
+}
+
+/// A credential helper's token can expire while a stream runs, so a refusal of its credentials
+/// asks the helper afresh and opens the stream once more; a second refusal ends the stream, as
+/// fresh credentials did not help.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_helper_credentials_are_refreshed_once() {
+    let (listener, endpoint) = listen().await;
+    let authorizations = Arc::new(Mutex::new(Vec::new()));
+    serve(
+        listener,
+        BesThatRefusesEveryCredential {
+            authorizations: authorizations.clone(),
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let config = BesConfig {
+        bes_backend: Some(endpoint.replacen("http://", "grpc://", 1)),
+        bes_headers: vec![("authorization".to_owned(), "Bearer configured".to_owned())],
+        bes_credential_helper: Some(counting_helper(dir.path())),
+        retry_backoff: Duration::from_millis(20),
+        retry_window: Duration::from_secs(5),
+        grpc_timeout: Duration::from_secs(2),
+        event_format: BesEventFormat::Buck,
+        ..BesConfig::default()
+    };
+    // SAFETY: `BesClient::new` ignores the token, which outside fbcode stands for nothing.
+    let client = BesClient::new(unsafe { fbinit::assume_init() }, config).expect("client");
+    let trace_id = TraceId::new().to_string();
+    let report = client
+        .publish(closed_spool(dir.path(), &command(&trace_id, 10)), &trace_id)
+        .finish(Duration::from_secs(20))
+        .await;
+    assert!(!report.is_complete());
+    assert_eq!(report.attempts, 2);
+    assert_eq!(
+        *authorizations.lock().unwrap(),
+        vec!["Bearer 1".to_owned(), "Bearer 2".to_owned()]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_headers_replace_configured_headers_of_the_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("helper.sh");
+    std::fs::write(
+        &script,
+        "cat > /dev/null\necho '{\"headers\": {\"authorization\": [\"Bearer helper\"], \"x-multi\": [\"a\", \"b\"]}}'\n",
+    )
+    .unwrap();
+    let helper = CredentialHelper::new(
+        vec!["/bin/sh".to_owned(), script.to_str().unwrap().to_owned()],
+        None,
+        None,
+    )
+    .unwrap();
+    let headers = vec![
+        ("authorization".to_owned(), "Bearer configured".to_owned()),
+        ("x-configured".to_owned(), "kept".to_owned()),
+    ];
+    let mut request = tonic::Request::new(());
+    attach_headers(
+        &mut request,
+        &headers,
+        Some(&helper),
+        "grpcs://bes.example.com:443",
+    )
+    .await
+    .unwrap();
+    let metadata = request.metadata();
+    let all = |name: &str| {
+        metadata
+            .get_all(name)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(all("authorization"), ["Bearer helper"]);
+    assert_eq!(all("x-configured"), ["kept"]);
+    assert_eq!(all("x-multi"), ["a", "b"]);
+}
+
 /// A server that keeps failing the stream is retried until the retry window passes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_failing_for_the_retry_window_is_given_up() {

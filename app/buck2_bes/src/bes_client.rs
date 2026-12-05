@@ -36,6 +36,9 @@ use bes_grpc_proto::google::devtools::build::v1::build_event;
 use bes_grpc_proto::google::devtools::build::v1::publish_build_event_client::PublishBuildEventClient;
 use bes_grpc_proto::google::devtools::build::v1::stream_id;
 use buck2_cli_proto::command_progress::Progress;
+use buck2_credential_helper::CredentialHelper;
+use buck2_credential_helper::CredentialHelperSettings;
+use buck2_credential_helper::status_rejects_credentials;
 use buck2_data::buck_event;
 use buck2_data::record_event;
 use buck2_data::span_end_event;
@@ -100,6 +103,9 @@ pub struct BesConfig {
     pub grpc_timeout: Duration,
     pub bes_backend: Option<String>,
     pub bes_headers: Vec<(String, String)>,
+    /// The `[buck2_re_client]` credential helper, when the stream borrows that client's
+    /// connection and headers: its headers are added to each attempt's, for the endpoint.
+    pub bes_credential_helper: Option<CredentialHelperSettings>,
     pub bes_tls: BesTls,
     pub build_metadata: Vec<(String, String)>,
     pub event_format: BesEventFormat,
@@ -228,6 +234,7 @@ impl Default for BesConfig {
             grpc_timeout: Duration::from_secs(10),
             bes_backend: None,
             bes_headers: Vec::new(),
+            bes_credential_helper: None,
             bes_tls: BesTls::default(),
             build_metadata: Vec::new(),
             event_format: BesEventFormat::Buck,
@@ -277,6 +284,7 @@ pub struct BesTls {
 struct ConnectionConfig {
     endpoint: String,
     headers: Vec<(String, String)>,
+    credential_helper: Option<Arc<CredentialHelper>>,
     tls: BesTls,
 }
 
@@ -376,6 +384,13 @@ impl BesClient {
         let connection = ConnectionConfig {
             endpoint: bes_backend(config.bes_backend.as_deref())?,
             headers: config.bes_headers.clone(),
+            credential_helper: config
+                .bes_credential_helper
+                .as_ref()
+                .map(|settings| settings.build())
+                .transpose()
+                .map_err(|e| buck2_error::buck2_error!(ErrorTag::Input, "{e:#}"))?
+                .map(Arc::new),
             tls: config.bes_tls.clone(),
         };
         Ok(Self { config, connection })
@@ -418,6 +433,8 @@ impl BesClient {
     ) -> DrainReport {
         let mut failing_since: Option<Instant> = None;
         let mut consecutive_failures = 0;
+        // Whether the credential helper was asked afresh since the stream last moved on.
+        let mut credentials_refreshed = false;
         loop {
             progress.attempts.fetch_add(1, Ordering::Relaxed);
             let acked_before = progress.acked.load(Ordering::Relaxed);
@@ -439,9 +456,28 @@ impl BesClient {
                 tracing::warn!("BES sender: reading the spool failed: {status}; giving up");
                 return progress.report(false);
             }
-            // Fresh credentials do not grant a permission the server denied, and the headers are
-            // fixed for the helper's life; Bazel retries neither PERMISSION_DENIED nor
-            // INVALID_ARGUMENT.
+            let progressed =
+                failure.progressed || progress.acked.load(Ordering::Relaxed) > acked_before;
+            if progressed {
+                credentials_refreshed = false;
+            }
+            // A credential helper's token can expire while the stream runs: the helper is asked
+            // afresh, once, before a refusal of its credentials ends the stream, as the RE
+            // client refreshes once per call. Without a helper the headers are fixed for the
+            // forwarder's life, and redialling with them only repeats the refusal.
+            if status_rejects_credentials(&status) && !credentials_refreshed {
+                if let Some(helper) = &self.connection.credential_helper {
+                    tracing::warn!(
+                        "BES sender: the server refused the credential helper's credentials ({:?}); asking it afresh",
+                        status.code()
+                    );
+                    helper.invalidate().await;
+                    credentials_refreshed = true;
+                    continue;
+                }
+            }
+            // Fresh credentials do not grant a permission the server denied; Bazel retries
+            // neither PERMISSION_DENIED nor INVALID_ARGUMENT.
             if status_ends_stream_for_good(&status) {
                 tracing::warn!(
                     "BES sender: the server refused the stream ({:?}); it is not sent again",
@@ -450,7 +486,7 @@ impl BesClient {
                 return progress.report(false);
             }
             let now = Instant::now();
-            if failure.progressed || progress.acked.load(Ordering::Relaxed) > acked_before {
+            if progressed {
                 failing_since = None;
                 consecutive_failures = 0;
             }
@@ -574,7 +610,13 @@ impl BesClient {
             })
         };
         let mut request = tonic::Request::new(outbound);
-        attach_headers(&mut request, &self.connection.headers)?;
+        attach_headers(
+            &mut request,
+            &self.connection.headers,
+            self.connection.credential_helper.as_deref(),
+            &self.connection.endpoint,
+        )
+        .await?;
         // Events are sent at once; the response and its acknowledgements are read alongside.
         let ack_task = tokio::spawn(async move {
             let response: tonic::Response<
@@ -1119,10 +1161,13 @@ fn map_transport_error(err: tonic::transport::Error) -> Status {
     Status::unavailable(err.to_string())
 }
 
-/// The configured headers, as metadata on `request`.
-fn attach_headers<T>(
+/// The configured headers, then the credential helper's for `endpoint`, as metadata on
+/// `request`. A helper header replaces a configured header of the same name.
+async fn attach_headers<T>(
     request: &mut tonic::Request<T>,
     headers: &[(String, String)],
+    credential_helper: Option<&CredentialHelper>,
+    endpoint: &str,
 ) -> Result<(), Status> {
     let metadata = request.metadata_mut();
     for (header_key, header_value) in headers {
@@ -1131,6 +1176,22 @@ fn attach_headers<T>(
         let metadata_value = MetadataValue::try_from(header_value.as_str())
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
         metadata.insert(metadata_key, metadata_value);
+    }
+    let Some(helper) = credential_helper else {
+        return Ok(());
+    };
+    // The Bazel credential helper protocol names the endpoint by URI, as the RE client asks
+    // for its own endpoints.
+    let uri = format!("{}/", endpoint.trim_end_matches('/'));
+    let credentials = helper
+        .get(&uri)
+        .await
+        .map_err(|e| Status::unauthenticated(format!("{e:#}")))?;
+    for (key, _) in credentials.headers() {
+        metadata.remove(key.clone());
+    }
+    for (key, value) in credentials.headers() {
+        metadata.append(key.clone(), value.clone());
     }
     Ok(())
 }
@@ -1235,18 +1296,6 @@ fn bes_backend(configured_endpoint: Option<&str>) -> buck2_error::Result<String>
             "Invalid BES backend `{}` (expected scheme `grpc://` or `grpcs://`)",
             endpoint
         ))
-    }
-}
-
-/// True when `status` says the server rejected the request's credentials: UNAUTHENTICATED,
-/// or the INTERNAL/UNKNOWN status tonic reports for a proxy's HTTP 401.
-fn status_rejects_credentials(status: &Status) -> bool {
-    match status.code() {
-        tonic::Code::Unauthenticated => true,
-        tonic::Code::Internal | tonic::Code::Unknown => status
-            .message()
-            .contains("while receiving response with status: 401"),
-        _ => false,
     }
 }
 

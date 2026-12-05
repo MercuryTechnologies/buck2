@@ -30,6 +30,7 @@ use buck2_common::legacy_configs::cells::BuckConfigBasedCells;
 use buck2_common::legacy_configs::configs::LegacyBuckConfig;
 use buck2_common::legacy_configs::key::BuckconfigKeyRef;
 use buck2_core::fs::project::ProjectRoot;
+use buck2_credential_helper::CredentialHelperSettings;
 use buck2_fs::paths::abs_norm_path::AbsNormPathBuf;
 use buck2_re_configuration::Buck2OssReConfiguration;
 
@@ -288,6 +289,7 @@ where
 
     // Headers: the variable, else `[bes] header`, else the RE client's `http_headers`, which
     // the RE client expands itself, so they hold `$VAR` references that are expanded here.
+    let mut credential_helper = None;
     let (headers, missing) = if let Some(lines) = &overrides.headers {
         parse_headers(
             lines.lines().map(str::to_owned),
@@ -304,6 +306,13 @@ where
         if !listed.is_empty() {
             parse_headers(listed, "`bes.header`", &mut env)?
         } else if let Some((_, _, re)) = &borrowed {
+            // The RE client's helper goes with its headers: a stream that names its own headers
+            // does not also ask the RE client's helper.
+            credential_helper = CredentialHelperSettings::from_options(
+                re.credential_helper.as_deref(),
+                re.credential_helper_timeout_secs,
+                re.credential_helper_cache_secs,
+            );
             parse_headers(
                 re.http_headers
                     .iter()
@@ -408,6 +417,7 @@ where
             .unwrap_or(DEFAULT_SPOOL_MAX_BYTES),
         bes_backend: Some(backend),
         bes_headers: headers,
+        bes_credential_helper: credential_helper,
         bes_tls,
         build_metadata,
         event_format,
@@ -624,6 +634,40 @@ mod tests {
         let config = load(dir.path(), &["buck2", "build"]).await;
         let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
         assert!(!bes.upload_test_outputs);
+    }
+
+    /// `[bes] connection = re_client` asks the RE client's credential helper too, as the
+    /// in-daemon sink did; a stream with headers of its own asks no helper.
+    #[tokio::test]
+    async fn re_client_connection_borrows_the_credential_helper_with_the_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let re = "[buck2_re_client]\n  engine_address = grpc://re.example:443\n  credential_helper = /bin/helper get\n  credential_helper_timeout_secs = 7\n";
+        write(
+            dir.path(),
+            ".buckconfig",
+            &format!("[cells]\n  root = .\n\n[bes]\n  connection = re_client\n\n{re}"),
+        );
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert_eq!(
+            bes.bes_credential_helper,
+            Some(CredentialHelperSettings {
+                command_line: "/bin/helper get".to_owned(),
+                timeout: Some(Duration::from_secs(7)),
+                cache_duration: None,
+            })
+        );
+
+        write(
+            dir.path(),
+            ".buckconfig",
+            &format!(
+                "[cells]\n  root = .\n\n[bes]\n  connection = re_client\n  header = x-own=1\n\n{re}"
+            ),
+        );
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert_eq!(bes.bes_credential_helper, None);
     }
 
     #[tokio::test]
