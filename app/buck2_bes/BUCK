@@ -9,6 +9,11 @@ rust_library(
         ["src/**/*.rs"],
         exclude = ["src/bin/**"],
     ),
+    env = {
+        # The release's version stamp, as app/buck2:buck2 takes it, for the build_tool_version
+        # an invocation is reported with.
+        "BUCK2_SET_EXPLICIT_VERSION": read_config("buck", "set_explicit_version", ""),
+    },
     test_deps = [
         "fbsource//third-party/rust:tempfile",
     ],

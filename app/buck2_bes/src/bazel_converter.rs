@@ -37,6 +37,17 @@ use prost_types::value;
 pub(crate) const BEP_EVENT_TYPE_URL: &str = "type.googleapis.com/build_event_stream.BuildEvent";
 
 const BUILD_TOOL_VERSION: &str = "buck2";
+
+/// The version a release stamped into the binary (`buck.set_explicit_version`), so an invocation
+/// names the build of buck2 that ran it; "buck2" for a build that stamped none. The forwarder
+/// is a binary of its own, released beside buck2 with the same stamp, so it reads the stamp at
+/// compile time as buck2's `--version` does, rather than through buck2_build_info, which only
+/// buck2's own main sets.
+fn build_tool_version() -> &'static str {
+    option_env!("BUCK2_SET_EXPLICIT_VERSION")
+        .filter(|version| !version.is_empty())
+        .unwrap_or(BUILD_TOOL_VERSION)
+}
 const DEFAULT_CONFIGURATION_ID: &str = "buck2";
 const GENERIC_TARGET_KIND: &str = "buck2 rule";
 const TEST_TARGET_KIND: &str = "buck2_test rule";
@@ -2310,7 +2321,7 @@ impl BazelEventConverter {
                 uuid: event.trace_id.clone(),
                 start_time_millis: timestamp_millis(event.timestamp.as_ref()),
                 start_time: event.timestamp,
-                build_tool_version: BUILD_TOOL_VERSION.to_owned(),
+                build_tool_version: build_tool_version().to_owned(),
                 options_description,
                 command: command_name.to_owned(),
                 working_directory: metadata
