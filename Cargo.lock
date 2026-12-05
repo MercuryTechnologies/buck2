@@ -1496,7 +1496,6 @@ dependencies = [
  "buck2_cli_proto",
  "buck2_common",
  "buck2_core",
- "buck2_credential_helper",
  "buck2_data",
  "buck2_error",
  "buck2_event_log",
@@ -1505,7 +1504,6 @@ dependencies = [
  "buck2_fs",
  "buck2_hash",
  "buck2_health_check",
- "buck2_re_configuration",
  "buck2_resource_control",
  "buck2_settings",
  "buck2_util",
@@ -2123,7 +2121,7 @@ dependencies = [
  "crossbeam",
  "derive_more 2.1.1",
  "rand 0.10.3",
- "rand_chacha",
+ "rand_chacha 0.10.0",
  "rand_distr",
  "starlark_map",
 ]
@@ -2447,26 +2445,20 @@ version = "0.1.0"
 dependencies = [
  "allocative",
  "async-trait",
- "bazel_bep_proto",
- "bes_grpc_proto",
  "buck2_build_info",
  "buck2_cli_proto",
  "buck2_core",
- "buck2_credential_helper",
  "buck2_data",
  "buck2_error",
  "buck2_hash",
  "buck2_util",
  "buck2_wrapper_common",
- "chrono",
  "console",
  "crossbeam-channel",
  "derive_more 2.1.1",
  "dupe",
  "fbinit",
- "flate2",
  "futures 0.3.34",
- "google_grpc_proto",
  "hostname",
  "is_proc_translated",
  "opentelemetry",
@@ -2476,14 +2468,9 @@ dependencies = [
  "prost-types",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "smallvec",
  "sys-info",
- "tempfile",
  "tokio",
- "tokio-stream",
- "tonic",
- "tracing",
  "uuid",
  "winver",
 ]
@@ -2729,8 +2716,8 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
- "zstd",
  "tracing",
+ "zstd",
 ]
 
 [[package]]
@@ -3246,7 +3233,6 @@ dependencies = [
  "allocative",
  "buck2_common",
  "buck2_core",
- "buck2_credential_helper",
  "buck2_error",
 ]
 
@@ -3641,6 +3627,7 @@ dependencies = [
  "futures 0.3.34",
  "host_sharing",
  "parking_lot 0.13.0",
+ "sorted_vector_map",
  "tokio",
 ]
 
@@ -6482,6 +6469,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3632ebbd0c5c3637ba1a40bdf8288f2cb9d2268e73441a69d5fc73d7cfbaa87c"
 
 [[package]]
+name = "icu_normalizer"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "404a3b8c486f205c87fe7f23ab6894d84a4ad76d6e4671ae1981ba7def87c599"
+dependencies = [
+ "icu_collections",
+ "icu_normalizer_data",
+ "icu_properties",
+ "icu_provider",
+ "smallvec",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_normalizer_data"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20f0088bfb7441f7a37fa0c9e20cb1e9cba1cac6b9ce8cd2a6dc44294f8e8cbc"
+
+[[package]]
+name = "icu_properties"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ea83d991c56158f7cf898bf86436c1dfe7c07ee82fe88951f2695c9f37a379f"
+dependencies = [
+ "displaydoc",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_properties_data",
+ "icu_provider",
+ "zerotrie",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_properties_data"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b98f29af82d02b163fe50161388350e743bb3107cc8e8c2f7314cb505faddfcf"
+
+[[package]]
 name = "icu_provider"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6520,6 +6548,27 @@ name = "icu_segmenter_data"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
+
+[[package]]
+name = "idna"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
+dependencies = [
+ "idna_adapter",
+ "smallvec",
+ "utf8_iter",
+]
+
+[[package]]
+name = "idna_adapter"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
+dependencies = [
+ "icu_normalizer",
+ "icu_properties",
+]
 
 [[package]]
 name = "image"
@@ -6651,9 +6700,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ipnetwork"
@@ -8175,7 +8224,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 [[package]]
 name = "opentelemetry"
 version = "0.32.0"
-source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#25294f306063813a4432baf91314b92e3efe12cf"
+source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#8e1d237e427d7a1a6869039460aad30ab8a1b86e"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -8188,7 +8237,7 @@ dependencies = [
 [[package]]
 name = "opentelemetry-http"
 version = "0.32.0"
-source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#25294f306063813a4432baf91314b92e3efe12cf"
+source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#8e1d237e427d7a1a6869039460aad30ab8a1b86e"
 dependencies = [
  "async-trait",
  "bytes",
@@ -8200,7 +8249,7 @@ dependencies = [
 [[package]]
 name = "opentelemetry-otlp"
 version = "0.32.0"
-source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#25294f306063813a4432baf91314b92e3efe12cf"
+source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#8e1d237e427d7a1a6869039460aad30ab8a1b86e"
 dependencies = [
  "http",
  "opentelemetry",
@@ -8218,7 +8267,7 @@ dependencies = [
 [[package]]
 name = "opentelemetry-proto"
 version = "0.32.0"
-source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#25294f306063813a4432baf91314b92e3efe12cf"
+source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#8e1d237e427d7a1a6869039460aad30ab8a1b86e"
 dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
@@ -8230,12 +8279,12 @@ dependencies = [
 [[package]]
 name = "opentelemetry-semantic-conventions"
 version = "0.32.1"
-source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#25294f306063813a4432baf91314b92e3efe12cf"
+source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#8e1d237e427d7a1a6869039460aad30ab8a1b86e"
 
 [[package]]
 name = "opentelemetry_sdk"
 version = "0.32.1"
-source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#25294f306063813a4432baf91314b92e3efe12cf"
+source = "git+https://github.com/MercuryTechnologies/opentelemetry-rust.git?branch=mercury-head#8e1d237e427d7a1a6869039460aad30ab8a1b86e"
 dependencies = [
  "futures-channel",
  "futures-executor",
@@ -9154,6 +9203,16 @@ dependencies = [
 
 [[package]]
 name = "rand"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
+dependencies = [
+ "rand_chacha 0.9.0",
+ "rand_core 0.9.5",
+]
+
+[[package]]
+name = "rand"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
@@ -9161,6 +9220,16 @@ dependencies = [
  "chacha20",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rand_chacha"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.9.5",
 ]
 
 [[package]]
@@ -9181,6 +9250,15 @@ checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
 
 [[package]]
 name = "rand_core"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c"
+dependencies = [
+ "getrandom 0.3.4",
+]
+
+[[package]]
+name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
@@ -9197,9 +9275,9 @@ dependencies = [
 
 [[package]]
 name = "rand_pcg"
-version = "0.10.2"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
+checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core 0.10.1",
 ]
@@ -9409,6 +9487,9 @@ dependencies = [
  "anyhow",
  "async-compression",
  "blake3",
+ "buck2_credential_helper",
+ "buck2_data",
+ "buck2_events",
  "buck2_re_configuration",
  "buck2_util",
  "buck2_wrapper_common",
@@ -11106,7 +11187,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -11654,9 +11735,9 @@ dependencies = [
 
 [[package]]
 name = "tonic-types"
-version = "0.14.6"
+version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73ab1b02061f83d519bba3caa167f88f261ef05720ab8ebc954ade70de3348e8"
+checksum = "ccbb6c31deb8e99dcdf87df19c5289b7838a600da74a8224baa671e52fe7c5ad"
 dependencies = [
  "prost",
  "prost-types",
@@ -11947,6 +12028,18 @@ name = "unty"
 version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
+
+[[package]]
+name = "url"
+version = "2.5.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+dependencies = [
+ "form_urlencoded",
+ "idna",
+ "percent-encoding",
+ "serde",
+]
 
 [[package]]
 name = "utf8_iter"
@@ -12359,9 +12452,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-root-certs"
-version = "1.0.11"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e49d0e65abc00c142e8f9428da991da9f1a250c39be97459901eb12b9b49f62a"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -12369,10 +12462,8 @@ dependencies = [
 [[package]]
 name = "webpki-roots"
 version = "1.0.11"
-version = "1.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
-checksum = "1c1c8e20c8a38fc7d65abfe74eb7280e4aa667e8eec8bc84996d2874810748d9"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -13464,3 +13555,8 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
+
+[[patch.unused]]
+name = "tonic"
+version = "0.14.6"
+source = "git+https://github.com/MercuryTechnologies/grpc-rust.git?rev=07fd98f0b9c1b8d76bcf29f7c04527b26ee62bac#07fd98f0b9c1b8d76bcf29f7c04527b26ee62bac"
