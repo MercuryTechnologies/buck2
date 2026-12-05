@@ -103,6 +103,12 @@ pub struct BesConfig {
     pub build_metadata: Vec<(String, String)>,
     pub event_format: BesEventFormat,
     pub upload_successful_action_events: bool,
+    /// `[bes] upload_test_outputs`: a test's result lists every file in its outputs directory,
+    /// as test.outputs/<path>. Off, only test.lcov is listed.
+    pub upload_test_outputs: bool,
+    /// Where a Bazel-format stream's files that carry only a CAS digest are named, as
+    /// `bytestream://` URIs: the `[buck2_re_client]` CAS and instance name.
+    pub cas_uri: Option<CasUri>,
     pub channel: BesChannelSettings,
     /// The remote services `[buck2_re_client]` names, which a Bazel-format stream reports as the
     /// canonical command line's `remote_cache` and `remote_executor` options.
@@ -142,6 +148,69 @@ impl BesChannelSettings {
     }
 }
 
+/// The CAS a remote test leaves its outputs in, which BuildBuddy reads a file from only through
+/// a `bytestream://` URI (app/target/target_test_coverage_card.tsx at v2.310.0).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CasUri {
+    pub authority: String,
+    pub instance_name: String,
+}
+
+impl CasUri {
+    /// The CAS `[buck2_re_client]` names: `cas_address`, else `address`, with its instance name.
+    pub fn from_re_address(address: &str, instance_name: Option<&str>) -> Option<Self> {
+        let address = address.trim();
+        let target = address
+            .split_once("://")
+            .map_or(address, |(_, target)| target)
+            .split('/')
+            .next()?
+            .trim();
+        if target.is_empty() {
+            return None;
+        }
+        Some(Self {
+            authority: target.to_owned(),
+            instance_name: instance_name.unwrap_or_default().trim_matches('/').to_owned(),
+        })
+    }
+
+    fn uri(&self, hash: &str, size: i64) -> String {
+        let prefix = if self.instance_name.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.instance_name)
+        };
+        format!("bytestream://{}/{prefix}blobs/{hash}/{size}", self.authority)
+    }
+
+    /// Gives a test output file that carries only a digest the URI that names it in the CAS.
+    pub fn name_test_outputs(&self, event: &mut bazel_bep_proto::build_event_stream::BuildEvent) {
+        let Some(bazel_bep_proto::build_event_stream::build_event::Payload::TestResult(result)) =
+            event.payload.as_mut()
+        else {
+            return;
+        };
+        for file in &mut result.test_action_output {
+            if file.file.is_some() || file.digest.is_empty() {
+                continue;
+            }
+            let (hash, size) = match file.digest.split_once(':') {
+                Some((hash, size)) => match size.parse::<i64>() {
+                    Ok(size) if !hash.is_empty() && size >= 0 => (hash.to_owned(), size),
+                    _ => continue,
+                },
+                None if file.length >= 0 => (file.digest.clone(), file.length),
+                None => continue,
+            };
+            file.file = Some(bazel_bep_proto::build_event_stream::file::File::Uri(
+                self.uri(&hash, size),
+            ));
+            file.length = size;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum BesEventFormat {
     #[default]
@@ -162,6 +231,8 @@ impl Default for BesConfig {
             build_metadata: Vec::new(),
             event_format: BesEventFormat::Buck,
             upload_successful_action_events: true,
+            upload_test_outputs: false,
+            cas_uri: None,
             channel: BesChannelSettings::default(),
             remote_services: BesRemoteServices::default(),
         }
@@ -622,6 +693,7 @@ impl<'a> Pass<'a> {
                 client.config.upload_successful_action_events,
             );
             converter.set_remote_services(client.config.remote_services);
+            converter.set_upload_test_outputs(client.config.upload_test_outputs);
             converter
         });
         Self {
@@ -698,7 +770,10 @@ impl<'a> Pass<'a> {
             }
             Some(converter) => {
                 let events = converter.convert(self.next_sequence_number, &parsed.buck_event);
-                for event in events {
+                for mut event in events {
+                    if let Some(cas_uri) = &self.client.config.cas_uri {
+                        cas_uri.name_test_outputs(&mut event);
+                    }
                     self.send(BuildEvent {
                         event_time: parsed.event_time,
                         event: Some(build_event::Event::BazelEvent(encode_bep_event(&event))),

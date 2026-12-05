@@ -1123,3 +1123,53 @@ async fn a_wait_for_a_server_that_never_acknowledges_ends_at_its_timeout() {
     assert_eq!(report.unacked_events(), 9);
     assert!(report.error.is_some());
 }
+
+/// BuildBuddy's coverage card reads test.lcov from a TestResult only through a `bytestream://`
+/// URI (app/target/target_test_coverage_card.tsx at v2.310.0). A remote test's output file is a
+/// digest of a blob already in the CAS, so it is named there; a file with contents is left alone.
+#[test]
+fn test_outputs_with_a_digest_are_named_in_the_cas() {
+    use bazel_bep_proto::build_event_stream::File;
+    use bazel_bep_proto::build_event_stream::file;
+
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let mut event = bazel_bep_proto::build_event_stream::BuildEvent {
+        payload: Some(Payload::TestResult(
+            bazel_bep_proto::build_event_stream::TestResult {
+                test_action_output: vec![
+                    File {
+                        name: "test.log".to_owned(),
+                        file: Some(file::File::Contents(b"log".to_vec())),
+                        ..Default::default()
+                    },
+                    File {
+                        name: "test.lcov".to_owned(),
+                        digest: format!("{hash}:42"),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    };
+    CasUri {
+        authority: "cas.example:443".to_owned(),
+        instance_name: "main".to_owned(),
+    }
+    .name_test_outputs(&mut event);
+    let Some(Payload::TestResult(result)) = event.payload else {
+        panic!("expected a test result");
+    };
+    assert_eq!(
+        result.test_action_output[1].file,
+        Some(file::File::Uri(format!(
+            "bytestream://cas.example:443/main/blobs/{hash}/42"
+        )))
+    );
+    assert_eq!(result.test_action_output[1].length, 42);
+    assert_eq!(
+        result.test_action_output[0].file,
+        Some(file::File::Contents(b"log".to_vec()))
+    );
+}

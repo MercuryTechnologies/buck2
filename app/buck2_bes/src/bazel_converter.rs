@@ -1235,6 +1235,9 @@ pub struct BesRemoteServices {
 pub struct BazelEventConverter {
     build_metadata: BTreeMap<String, String>,
     skip_successful_action_events: bool,
+    /// `[bes] upload_test_outputs`: list every file a test left in its outputs directory with
+    /// its result, not only test.lcov.
+    upload_test_outputs: bool,
     saw_started: bool,
     saw_finished: bool,
     progress_count: i32,
@@ -1323,6 +1326,10 @@ impl BazelEventConverter {
             self.pending_pre_start_events.push(event);
             Vec::new()
         }
+    }
+
+    pub fn set_upload_test_outputs(&mut self, upload_test_outputs: bool) {
+        self.upload_test_outputs = upload_test_outputs;
     }
 
     pub fn convert(
@@ -2722,7 +2729,11 @@ impl BazelEventConverter {
         let end_time = event.timestamp;
         let start_time = start_time_from_span_end(span_end, end_time.as_ref());
         let duration = test_duration(test_end.command_report.as_ref()).or(span_end.duration);
-        let outputs = test_action_outputs(&cases, test_end.command_report.as_ref(), status);
+        let mut outputs = test_action_outputs(&cases, test_end.command_report.as_ref(), status);
+        outputs.extend(test_output_files(
+            &test_end.output_files,
+            self.upload_test_outputs,
+        ));
         self.remember_test_children(&key);
         self.remember_test_tags(Some(target), &suite.labels);
         if let Some(timeout) = test_end.timeout.as_ref() {
@@ -7317,6 +7328,40 @@ fn test_action_outputs(
         outputs.push(file_with_contents("test.xml", xml));
     }
     outputs
+}
+
+/// The files a test left in its outputs directory, as TestResult outputs: the coverage report as
+/// test.lcov, which BuildBuddy's target page reads (app/target/target_test_coverage_card.tsx at
+/// v2.310.0), and with `upload_test_outputs` every other file as test.outputs/<path>, under the
+/// name Bazel gives the outputs directory. Each carries its digest and no URI; the BES sink
+/// points it at the CAS that holds it, where a remote test's outputs already are.
+/// https://bazel.build/reference/test-encyclopedia#initial-conditions
+fn test_output_files(
+    files: &[buck2_data::TestOutputFile],
+    upload_test_outputs: bool,
+) -> Vec<bep::File> {
+    files
+        .iter()
+        .filter_map(|file| {
+            let name = if file.path == "test.lcov" {
+                file.path.clone()
+            } else if upload_test_outputs {
+                format!("test.outputs/{}", file.path)
+            } else {
+                return None;
+            };
+            if file.digest.is_empty() {
+                return None;
+            }
+            Some(bep::File {
+                name,
+                path_prefix: Vec::new(),
+                file: None,
+                digest: file.digest.clone(),
+                length: i64::try_from(file.size_bytes).unwrap_or(i64::MAX),
+            })
+        })
+        .collect()
 }
 
 fn test_summary_files(

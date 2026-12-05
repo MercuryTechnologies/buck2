@@ -38,6 +38,7 @@ use crate::bes_client::BesChannelSettings;
 use crate::bes_client::BesConfig;
 use crate::bes_client::BesEventFormat;
 use crate::bes_client::BesTls;
+use crate::bes_client::CasUri;
 use crate::bes_client::DEFAULT_RETRY_WINDOW_SECS;
 use crate::env::expand_bes_config_env_vars_reporting;
 use crate::spool::DEFAULT_SPOOL_MAX_BYTES;
@@ -416,6 +417,20 @@ where
                 property: "upload_successful_action_events",
             })?
             .unwrap_or(true),
+        upload_test_outputs: config
+            .parse(BuckconfigKeyRef {
+                section: "bes",
+                property: "upload_test_outputs",
+            })?
+            .unwrap_or(false),
+        cas_uri: get_trimmed(config, RE, "cas_address")
+            .or_else(|| get_trimmed(config, RE, "address"))
+            .and_then(|address| {
+                CasUri::from_re_address(
+                    &address,
+                    get_trimmed(config, RE, "instance_name").as_deref(),
+                )
+            }),
         channel: BesChannelSettings {
             grpc_keepalive_time_secs: config.parse(BuckconfigKeyRef {
                 section: RE,
@@ -584,6 +599,31 @@ mod tests {
         .await;
         let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
         assert_eq!(bes.spool_max_bytes, 1048576);
+    }
+
+    #[tokio::test]
+    async fn test_outputs_are_named_in_the_re_clients_cas() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            ".buckconfig",
+            "[cells]\n  root = .\n\n[bes]\n  backend = grpc://bes.example:1985\n  upload_test_outputs = true\n\n[buck2_re_client]\n  cas_address = grpcs://cas.example:443\n  instance_name = /main/\n",
+        );
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert!(bes.upload_test_outputs);
+        assert_eq!(
+            bes.cas_uri,
+            Some(CasUri {
+                authority: "cas.example:443".to_owned(),
+                instance_name: "main".to_owned(),
+            })
+        );
+
+        let dir = project();
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert!(!bes.upload_test_outputs);
     }
 
     #[tokio::test]

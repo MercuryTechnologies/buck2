@@ -5311,6 +5311,162 @@ fn convert_through_end_of_results(
     events
 }
 
+const LCOV_DIGEST: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:42";
+
+fn test_output_file(path: &str, digest: &str, size_bytes: u64) -> buck2_data::TestOutputFile {
+    buck2_data::TestOutputFile {
+        path: path.to_owned(),
+        digest: digest.to_owned(),
+        size_bytes,
+    }
+}
+
+/// The test_action_output of the TestResult for one test run whose outputs directory held
+/// `output_files`.
+fn test_result_outputs(
+    converter: &mut BazelEventConverter,
+    output_files: Vec<buck2_data::TestOutputFile>,
+) -> Vec<bep::File> {
+    let events = convert_through_end_of_results(
+        converter,
+        1,
+        &trace_event(buck2_data::buck_event::Data::SpanEnd(
+            buck2_data::SpanEndEvent {
+                data: Some(buck2_data::span_end_event::Data::TestRun(
+                    Box::new(buck2_data::TestRunEnd {
+                        suite: Some(buck2_data::TestSuite {
+                            suite_name: "suite".to_owned(),
+                            test_names: Vec::new(),
+                            target_label: Some(configured_target()),
+                            labels: Vec::new(),
+                        }),
+                        command_report: Some(buck2_data::CommandExecution {
+                            details: Some(buck2_data::CommandExecutionDetails {
+                                signed_exit_code: Some(0),
+                                cmd_stdout: "test stdout".to_owned(),
+                                ..Default::default()
+                            }),
+                            status: Some(buck2_data::command_execution::Status::Success(
+                                buck2_data::command_execution::Success {},
+                            )),
+                            ..Default::default()
+                        }),
+                        output_files,
+                        ..Default::default()
+                    }),
+                )),
+                ..Default::default()
+            },
+        )),
+    );
+    events
+        .into_iter()
+        .find_map(|event| match event.payload {
+            Some(build_event::Payload::TestResult(result)) => Some(result.test_action_output),
+            _ => None,
+        })
+        .expect("TestResult event")
+}
+
+fn output_names(outputs: &[bep::File]) -> Vec<&str> {
+    outputs.iter().map(|file| file.name.as_str()).collect()
+}
+
+#[test]
+fn test_result_lists_the_coverage_report_by_digest() {
+    let mut converter = BazelEventConverter::default();
+
+    let outputs = test_result_outputs(
+        &mut converter,
+        vec![
+            test_output_file("test.lcov", LCOV_DIGEST, 42),
+            test_output_file("screenshot.png", "abc:3", 3),
+        ],
+    );
+
+    assert_eq!(output_names(&outputs), vec!["test.log", "test.lcov"]);
+    let lcov = outputs
+        .iter()
+        .find(|file| file.name == "test.lcov")
+        .expect("test.lcov");
+    assert_eq!(lcov.digest, LCOV_DIGEST);
+    assert_eq!(lcov.length, 42);
+    assert!(lcov.path_prefix.is_empty());
+    // The BES sink names the blob in the CAS; the converter does not know where that is.
+    assert_eq!(lcov.file, None);
+}
+
+#[test]
+fn test_result_without_a_coverage_report_lists_none() {
+    let mut converter = BazelEventConverter::default();
+
+    let outputs = test_result_outputs(
+        &mut converter,
+        vec![
+            test_output_file("coverage/test.lcov", "abc:3", 3),
+            test_output_file("log.txt", "def:3", 3),
+        ],
+    );
+
+    assert_eq!(output_names(&outputs), vec!["test.log"]);
+}
+
+#[test]
+fn test_result_lists_every_output_with_upload_test_outputs() {
+    let mut converter = BazelEventConverter::default();
+    converter.set_upload_test_outputs(true);
+
+    let outputs = test_result_outputs(
+        &mut converter,
+        vec![
+            test_output_file("test.lcov", LCOV_DIGEST, 42),
+            test_output_file("a/screenshot.png", "abc:3", 3),
+            test_output_file("log.txt", "def:5", 5),
+        ],
+    );
+
+    assert_eq!(
+        output_names(&outputs),
+        vec![
+            "test.log",
+            "test.lcov",
+            "test.outputs/a/screenshot.png",
+            "test.outputs/log.txt"
+        ]
+    );
+    let screenshot = outputs
+        .iter()
+        .find(|file| file.name == "test.outputs/a/screenshot.png")
+        .expect("screenshot");
+    assert_eq!(screenshot.digest, "abc:3");
+    assert_eq!(screenshot.length, 3);
+}
+
+#[test]
+fn test_result_lists_only_the_coverage_report_without_upload_test_outputs() {
+    let mut converter = BazelEventConverter::new_with_options(
+        std::iter::empty::<(String, String)>(),
+        true,
+    );
+    converter.set_upload_test_outputs(false);
+
+    let outputs = test_result_outputs(
+        &mut converter,
+        vec![
+            test_output_file("test.lcov", LCOV_DIGEST, 42),
+            test_output_file("log.txt", "def:5", 5),
+        ],
+    );
+
+    assert!(
+        !outputs
+            .iter()
+            .any(|file| file.name.starts_with("test.outputs/"))
+    );
+    assert_eq!(output_names(&outputs), vec!["test.log", "test.lcov"]);
+}
+
 #[test]
 fn test_summary_includes_test_case_logs() {
     let mut converter = BazelEventConverter::default();
