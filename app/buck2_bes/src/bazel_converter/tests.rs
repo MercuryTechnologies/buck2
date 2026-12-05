@@ -4321,6 +4321,190 @@ fn finished_aborts_announced_events_without_payloads() {
 }
 
 #[test]
+fn command_profile_has_a_critical_path_thread_buildbuddy_can_search_from() {
+    use buck2_data::critical_path_entry2::Entry;
+
+    let mut converter = BazelEventConverter::default();
+    let target = configured_target();
+    let millis = |ms: i32| prost_types::Duration {
+        seconds: 0,
+        nanos: ms * 1_000_000,
+    };
+    converter.convert(
+        1,
+        &trace_event_at(
+            1,
+            0,
+            0,
+            buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
+                data: Some(buck2_data::span_start_event::Data::Command(
+                    buck2_data::CommandStart {
+                        data: Some(buck2_data::command_start::Data::Build(
+                            buck2_data::BuildCommandStart {},
+                        )),
+                        ..Default::default()
+                    },
+                )),
+            }),
+        ),
+    );
+
+    let action_key = buck2_data::ActionKey {
+        owner: Some(buck2_data::action_key::Owner::TargetLabel(target.clone())),
+        key: "action-key".to_owned(),
+        ..Default::default()
+    };
+    let action_name = buck2_data::ActionName {
+        category: "cxx_compile".to_owned(),
+        identifier: "main.cpp".to_owned(),
+    };
+    converter.convert(
+        2,
+        &trace_event_at(
+            3,
+            1,
+            12_000,
+            buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
+                data: Some(buck2_data::span_start_event::Data::ActionExecution(
+                    buck2_data::ActionExecutionStart {
+                        key: Some(action_key.clone()),
+                        kind: buck2_data::ActionKind::Run as i32,
+                        name: Some(action_name.clone()),
+                    },
+                )),
+            }),
+        ),
+    );
+    converter.convert(
+        3,
+        &trace_event_at(
+            3,
+            1,
+            32_000,
+            buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
+                data: Some(buck2_data::span_end_event::Data::ActionExecution(Box::new(
+                    buck2_data::ActionExecutionEnd {
+                        key: Some(action_key),
+                        kind: buck2_data::ActionKind::Run as i32,
+                        name: Some(action_name.clone()),
+                        ..Default::default()
+                    },
+                ))),
+                duration: Some(millis(20)),
+                ..Default::default()
+            }),
+        ),
+    );
+
+    let critical_path2 = vec![
+        buck2_data::CriticalPathEntry2 {
+            start_offset_ns: Some(0),
+            duration: Some(millis(1)),
+            entry: Some(Entry::Load(buck2_data::critical_path_entry2::Load {
+                package: "root//pkg".to_owned(),
+            })),
+            ..Default::default()
+        },
+        buck2_data::CriticalPathEntry2 {
+            start_offset_ns: Some(2_000_000),
+            duration: Some(millis(0)),
+            was_reused: Some(true),
+            entry: Some(Entry::Analysis(Default::default())),
+            ..Default::default()
+        },
+        buck2_data::CriticalPathEntry2 {
+            span_ids: vec![3],
+            start_offset_ns: Some(12_000_000),
+            duration: Some(millis(20)),
+            potential_improvement_duration: Some(millis(5)),
+            entry: Some(Entry::ActionExecution(
+                buck2_data::critical_path_entry2::ActionExecution {
+                    name: Some(action_name),
+                    execution_kind: buck2_data::ActionExecutionKind::Remote as i32,
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        },
+    ];
+    converter.convert(
+        4,
+        &trace_event_at(
+            4,
+            1,
+            40_000,
+            buck2_data::buck_event::Data::Instant(buck2_data::InstantEvent {
+                data: Some(buck2_data::instant_event::Data::BuildGraphInfo(
+                    buck2_data::BuildGraphExecutionInfo {
+                        critical_path2,
+                        ..Default::default()
+                    },
+                )),
+            }),
+        ),
+    );
+
+    let events = converter.convert(
+        5,
+        &trace_event_at(
+            1,
+            0,
+            50_000,
+            buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
+                data: Some(buck2_data::span_end_event::Data::Command(
+                    buck2_data::CommandEnd {
+                        data: Some(buck2_data::command_end::Data::Build(
+                            buck2_data::BuildCommandEnd::default(),
+                        )),
+                        ..Default::default()
+                    },
+                )),
+                duration: Some(millis(50)),
+                ..Default::default()
+            }),
+        ),
+    );
+    let logs = events
+        .iter()
+        .find_map(|event| match event.payload.as_ref() {
+            Some(build_event::Payload::BuildToolLogs(logs)) => Some(logs),
+            _ => None,
+        })
+        .expect("build tool logs event");
+    let profile_json = decode_profile_from_logs(logs);
+    let trace_events = profile_json["traceEvents"]
+        .as_array()
+        .expect("trace events array");
+
+    assert!(trace_events.iter().any(|event| {
+        event["ph"] == "M" && event["tid"] == 0 && event["args"]["name"] == "Critical Path"
+    }));
+    let critical_path: Vec<_> = trace_events
+        .iter()
+        .filter(|event| event["ph"] == "X" && event["tid"] == 0)
+        .collect();
+    assert_eq!(critical_path.len(), 2, "{critical_path:?}");
+    assert_eq!(critical_path[0]["name"], "load root//pkg");
+    assert_eq!(critical_path[0]["ts"], 0);
+    assert_eq!(critical_path[0]["dur"], 1_000);
+
+    let action = critical_path[1];
+    assert_eq!(action["ts"], 12_000);
+    assert_eq!(action["dur"], 20_000);
+    assert_eq!(action["args"]["potential_improvement_ms"], 5);
+    assert_eq!(action["args"]["execution_kind"], "Remote");
+    let searched = action["name"]
+        .as_str()
+        .and_then(|name| name.strip_prefix("action '"))
+        .and_then(|name| name.strip_suffix('\''))
+        .expect("BuildBuddy's `action '<search>'` form");
+    assert!(searched.starts_with("cxx_compile:main.cpp "), "{searched}");
+    assert!(trace_events.iter().any(|event| {
+        event["ph"] == "X" && event["cat"] == "action" && event["name"] == searched
+    }));
+}
+
+#[test]
 fn command_profile_includes_buck_spans_and_lanes() {
     let mut converter = BazelEventConverter::default();
     let target = configured_target();
