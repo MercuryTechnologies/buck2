@@ -1114,12 +1114,6 @@ fn push_snapshot(a: &mut Attrs, prefix: &str, s: &buck2_data::Snapshot) {
         s.local_cache_lookup_latency_microseconds,
     );
 
-    a.opt_int(
-        k("this_event_client_delay_ms"),
-        s.this_event_client_delay_ms,
-    );
-    a.opt_int(k("client_cpu_percents"), s.client_cpu_percents);
-
     if let Some(cgroup) = &s.allprocs_cgroup {
         push_cgroup_memory_stats(a, &k("allprocs_cgroup"), cgroup);
     }
