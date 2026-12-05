@@ -2532,6 +2532,34 @@ fn argfile_build_expands_each_parsed_pattern() {
 }
 
 #[test]
+fn argfile_build_expands_patterns_sent_in_several_events() {
+    let mut converter = BazelEventConverter::default();
+    converter.convert(1, &argfile_command_start("build"));
+    let first = converter.convert(2, &parsed_patterns(&["root//pkg:a", "root//pkg:b"]));
+    let second = converter.convert(
+        3,
+        &parsed_patterns(&["root//pkg:c", "<<Truncated (reported 3 / 9)>>"]),
+    );
+    let ids = |events: &[bep::BuildEvent]| {
+        expanded_events(events)
+            .into_iter()
+            .map(|event| event.id.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&first),
+        vec![
+            pattern_expanded_id(vec!["root//pkg:a".to_owned()]),
+            pattern_expanded_id(vec!["root//pkg:b".to_owned()]),
+        ]
+    );
+    assert_eq!(
+        ids(&second),
+        vec![pattern_expanded_id(vec!["root//pkg:c".to_owned()])]
+    );
+}
+
+#[test]
 fn build_without_argfile_does_not_expand_parsed_patterns() {
     let mut converter = BazelEventConverter::default();
     converter.convert(

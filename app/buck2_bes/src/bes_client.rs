@@ -58,6 +58,7 @@ use tonic::transport::Identity;
 use crate::bazel_converter::BazelEventConverter;
 use crate::bazel_converter::BesRemoteServices;
 use crate::bazel_converter::encode_bep_event;
+use crate::filter::split_target_patterns;
 use crate::bazel_converter::interrupted_finish_event;
 use crate::drain::DrainReport;
 use crate::filter::should_send_event_data;
@@ -770,17 +771,27 @@ impl<'a> Pass<'a> {
                 })
                 .await?;
             }
-            Some(converter) => {
-                let events = converter.convert(self.next_sequence_number, &parsed.buck_event);
-                for mut event in events {
-                    if let Some(cas_uri) = &self.client.config.cas_uri {
-                        cas_uri.name_test_outputs(&mut event);
+            Some(_) => {
+                let split = split_target_patterns(&parsed.buck_event);
+                let parts = match &split {
+                    Some(parts) => parts.iter().collect(),
+                    None => vec![&parsed.buck_event],
+                };
+                for part in parts {
+                    let Some(converter) = self.converter.as_mut() else {
+                        break;
+                    };
+                    let events = converter.convert(self.next_sequence_number, part);
+                    for mut event in events {
+                        if let Some(cas_uri) = &self.client.config.cas_uri {
+                            cas_uri.name_test_outputs(&mut event);
+                        }
+                        self.send(BuildEvent {
+                            event_time: parsed.event_time,
+                            event: Some(build_event::Event::BazelEvent(encode_bep_event(&event))),
+                        })
+                        .await?;
                     }
-                    self.send(BuildEvent {
-                        event_time: parsed.event_time,
-                        event: Some(build_event::Event::BazelEvent(encode_bep_event(&event))),
-                    })
-                    .await?;
                 }
             }
         }

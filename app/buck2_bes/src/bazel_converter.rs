@@ -5313,8 +5313,16 @@ fn target_patterns_from_invocation_record(
         .target_patterns
         .iter()
         .map(|pattern| pattern.value.clone())
-        .filter(|pattern| !pattern.is_empty())
+        .filter(|pattern| !pattern.is_empty() && !is_truncation_marker(pattern))
         .collect()
+}
+
+/// `truncate_target_patterns` ends a list it cut with `<<Truncated (reported N / total)>>`,
+/// which names no target. A Bazel-format sink splits a long list rather than cutting it
+/// (`split_target_patterns`), but an InvocationRecord's list is still cut, and the marker
+/// sorted first among 7,934 patterns became BuildBuddy's title for the build.
+fn is_truncation_marker(pattern: &str) -> bool {
+    pattern.starts_with("<<Truncated (reported ")
 }
 
 fn invocation_outcome_name(outcome: Option<i32>) -> &'static str {

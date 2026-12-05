@@ -11,6 +11,61 @@
 //! The events a BES stream is sent, as the in-daemon sink chose them. The forwarded stream
 //! holds every event of the command, most of which a BES server has no use for.
 
+/// The most pattern bytes one TargetPatterns event carries to the converter.
+///
+/// The forwarder gets every event whole: the daemon's event log is not cut as a Scribe row is
+/// (`truncate_target_patterns`, 512 KiB, then `SCRIBE_MESSAGE_SIZE_LIMIT`, 1 MiB), so neither
+/// limit applies on the pipe. A whole list still makes one Bazel event of all its patterns, and
+/// a build of `@targets` in lab's CI had 80,699 of them, about 5 MB, more than a Build Event
+/// Service takes in one request: gRPC servers refuse a message over 4 MiB by default. So the
+/// converter is given a long list in runs of patterns, each far under that.
+const TARGET_PATTERNS_CHUNK_BYTES: usize = 256 * 1024;
+
+/// A TargetPatterns event whose patterns are more than `TARGET_PATTERNS_CHUNK_BYTES`, as events
+/// that each carry a run of them, in order; `None` for any other event.
+pub fn split_target_patterns(event: &buck2_data::BuckEvent) -> Option<Vec<buck2_data::BuckEvent>> {
+    use buck2_data::buck_event::Data;
+    use buck2_data::instant_event::Data as Instant;
+
+    let Some(Data::Instant(instant)) = &event.data else {
+        return None;
+    };
+    let Some(Instant::TargetPatterns(parsed)) = &instant.data else {
+        return None;
+    };
+    let bytes: usize = parsed.target_patterns.iter().map(|p| p.value.len()).sum();
+    if bytes <= TARGET_PATTERNS_CHUNK_BYTES {
+        return None;
+    }
+    let mut chunks = Vec::new();
+    let mut chunk = Vec::new();
+    let mut chunk_bytes = 0;
+    for pattern in &parsed.target_patterns {
+        if !chunk.is_empty() && chunk_bytes + pattern.value.len() > TARGET_PATTERNS_CHUNK_BYTES {
+            chunks.push(std::mem::take(&mut chunk));
+            chunk_bytes = 0;
+        }
+        chunk_bytes += pattern.value.len();
+        chunk.push(pattern.clone());
+    }
+    if !chunk.is_empty() {
+        chunks.push(chunk);
+    }
+    Some(
+        chunks
+            .into_iter()
+            .map(|target_patterns| buck2_data::BuckEvent {
+                data: Some(Data::Instant(buck2_data::InstantEvent {
+                    data: Some(Instant::TargetPatterns(buck2_data::ParsedTargetPatterns {
+                        target_patterns,
+                    })),
+                })),
+                ..event.clone()
+            })
+            .collect(),
+    )
+}
+
 pub fn should_send_event_data(
     data: &buck2_data::buck_event::Data,
     upload_successful_action_events: bool,
@@ -165,4 +220,63 @@ fn get_is_cache_hit(details: &buck2_data::CommandExecutionDetails) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target_patterns_event(patterns: &[String]) -> buck2_data::BuckEvent {
+        buck2_data::BuckEvent {
+            trace_id: "trace".to_owned(),
+            data: Some(buck2_data::buck_event::Data::Instant(
+                buck2_data::InstantEvent {
+                    data: Some(buck2_data::instant_event::Data::TargetPatterns(
+                        buck2_data::ParsedTargetPatterns {
+                            target_patterns: patterns
+                                .iter()
+                                .map(|value| buck2_data::TargetPattern {
+                                    value: value.clone(),
+                                })
+                                .collect(),
+                        },
+                    )),
+                },
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn patterns_of(event: &buck2_data::BuckEvent) -> Vec<String> {
+        match &event.data {
+            Some(buck2_data::buck_event::Data::Instant(buck2_data::InstantEvent {
+                data: Some(buck2_data::instant_event::Data::TargetPatterns(parsed)),
+            })) => parsed.target_patterns.iter().map(|p| p.value.clone()).collect(),
+            other => panic!("not a TargetPatterns event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_long_pattern_list_reaches_the_converter_whole_in_parts() {
+        // The size of lab CI's `buck2 build @targets` on 2026-12-04.
+        let patterns: Vec<String> = (0..80_699)
+            .map(|i| format!("mwb//src/Mercury/Some/Module/Path{i:05}:library_target_name"))
+            .collect();
+        let parts = split_target_patterns(&target_patterns_event(&patterns)).unwrap();
+        assert!(parts.len() > 1);
+        let mut sent = Vec::new();
+        for part in &parts {
+            assert_eq!(part.trace_id, "trace");
+            let bytes: usize = patterns_of(part).iter().map(String::len).sum();
+            assert!(bytes <= TARGET_PATTERNS_CHUNK_BYTES);
+            sent.extend(patterns_of(part));
+        }
+        assert_eq!(sent, patterns);
+    }
+
+    #[test]
+    fn a_short_pattern_list_is_left_alone() {
+        let patterns = vec!["root//pkg:a".to_owned(), "mwb//lib/...".to_owned()];
+        assert!(split_target_patterns(&target_patterns_event(&patterns)).is_none());
+    }
 }
