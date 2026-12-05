@@ -152,6 +152,9 @@ pub fn should_send_event_data(
                 Some(Data::ConsoleWarning(..)) => true,
                 Some(Data::StreamingOutput(..)) => true,
                 Some(Data::ActionError(..)) => true,
+                // The Bazel converter turns each into a BES Fetch, which BuildBuddy lists on an
+                // invocation's Fetch tab; without it here the converter never sees one.
+                Some(Data::ExternalResourceFetch(..)) => true,
                 Some(Data::DiceStateSnapshot(..)) if preserve_bazel_logs => true,
                 Some(Data::RageResult(..)) => true,
                 Some(Data::ReSession(..)) => true,
@@ -278,5 +281,21 @@ mod tests {
     fn a_short_pattern_list_is_left_alone() {
         let patterns = vec!["root//pkg:a".to_owned(), "mwb//lib/...".to_owned()];
         assert!(split_target_patterns(&target_patterns_event(&patterns)).is_none());
+    }
+
+    /// BuildBuddy's Fetch tab lists the converter's Fetch events, one per ExternalResourceFetch.
+    #[test]
+    fn external_resource_fetches_are_sent() {
+        let data = buck2_data::buck_event::Data::Instant(buck2_data::InstantEvent {
+            data: Some(buck2_data::instant_event::Data::ExternalResourceFetch(
+                buck2_data::ExternalResourceFetch {
+                    url: "https://example.com/file".to_owned(),
+                    downloader: buck2_data::ExternalResourceDownloader::HttpDownloader as i32,
+                    success: true,
+                },
+            )),
+        });
+        assert!(should_send_event_data(&data, true, true));
+        assert!(should_send_event_data(&data, true, false));
     }
 }
