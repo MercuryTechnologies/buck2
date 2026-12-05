@@ -28,9 +28,9 @@ load("@prelude//utils:lazy.bzl", "lazy")
 
 _SelectionCriteria = record(
     include_build_target_patterns = field(list[BuildTargetPattern], []),
-    include_regular_expressions = field(list[regex], []),
+    include_regular_expressions = field(list[BuckRegex], []),
     exclude_build_target_patterns = field(list[BuildTargetPattern], []),
-    exclude_regular_expressions = field(list[regex], []),
+    exclude_regular_expressions = field(list[BuckRegex], []),
 )
 
 AppleSelectiveDebuggingInfo = provider(
@@ -340,7 +340,7 @@ def _is_label_included(label: Label, selection_criteria: _SelectionCriteria) -> 
         label, selection_criteria.exclude_build_target_patterns, selection_criteria.exclude_regular_expressions
     )
 
-def _check_if_label_matches_patterns_or_expressions(label: Label, patterns: list[BuildTargetPattern], expressions: list[regex]) -> bool:
+def _check_if_label_matches_patterns_or_expressions(label: Label, patterns: list[BuildTargetPattern], expressions: list[BuckRegex]) -> bool:
     for pattern in patterns:
         if pattern.matches(label):
             return True
