@@ -66,7 +66,7 @@ const TOOL_COMMAND_LINE_LABEL: &str = "tool";
 const RE_CLIENT_OPTION_VALUE: &str = "buck2_re_client";
 const RE_CLIENT_OPTION_SOURCE: &str = "buckconfig [buck2_re_client]";
 const STRUCT_TYPE_URL: &str = "type.googleapis.com/google.protobuf.Struct";
-const COMMAND_PROFILE_NAME: &str = "command.profile.gz";
+pub(crate) const COMMAND_PROFILE_NAME: &str = "command.profile.gz";
 // BuildBuddy shows an invocation without VISIBILITY only to members of the organization that
 // owns the API key that sent it; with PUBLIC, to anyone with the link. The lab line's sink sent
 // PUBLIC unless the command's or `[bes] build_metadata` named a visibility.

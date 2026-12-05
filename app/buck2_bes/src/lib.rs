@@ -18,6 +18,7 @@
 
 pub mod bazel_converter;
 pub mod bes_client;
+pub mod cas_upload;
 pub mod config;
 pub mod drain;
 pub mod env;

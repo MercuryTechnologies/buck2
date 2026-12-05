@@ -62,6 +62,12 @@ use crate::bazel_converter::BazelEventConverter;
 use crate::bazel_converter::BesRemoteServices;
 use crate::bazel_converter::encode_bep_event;
 use crate::bazel_converter::interrupted_finish_event;
+use crate::cas_upload::ArtifactUploadConfig;
+use crate::cas_upload::CasUploader;
+use crate::cas_upload::MAX_QUEUED_BYTES;
+use crate::cas_upload::PendingFile;
+use crate::cas_upload::UploadCounts;
+use crate::cas_upload::UploadTarget;
 use crate::drain::DrainReport;
 use crate::filter::redact_sensitive_buckconfig_values;
 use crate::filter::should_send_event_data;
@@ -117,6 +123,9 @@ pub struct BesConfig {
     /// Where a Bazel-format stream's files that carry only a CAS digest are named, as
     /// `bytestream://` URIs: the `[buck2_re_client]` CAS and instance name.
     pub cas_uri: Option<CasUri>,
+    /// Where a Bazel-format stream writes the files it would carry inline, so that its events
+    /// name them by URI; see `crate::cas_upload`.
+    pub artifact_upload: Option<ArtifactUploadConfig>,
     pub channel: BesChannelSettings,
     /// The remote services `[buck2_re_client]` names, which a Bazel-format stream reports as the
     /// canonical command line's `remote_cache` and `remote_executor` options.
@@ -186,7 +195,7 @@ impl CasUri {
         })
     }
 
-    fn uri(&self, hash: &str, size: i64) -> String {
+    pub(crate) fn uri(&self, hash: &str, size: i64) -> String {
         let prefix = if self.instance_name.is_empty() {
             String::new()
         } else {
@@ -248,6 +257,7 @@ impl Default for BesConfig {
             upload_successful_action_events: true,
             upload_test_outputs: false,
             cas_uri: None,
+            artifact_upload: None,
             channel: BesChannelSettings::default(),
             remote_services: BesRemoteServices::default(),
         }
@@ -299,6 +309,7 @@ struct ConnectionConfig {
 pub struct BesClient {
     config: BesConfig,
     connection: ConnectionConfig,
+    upload: Option<UploadTarget>,
 }
 
 /// What a publication has done so far, shared between its task and whoever waits for it, so
@@ -315,6 +326,7 @@ struct PublishProgress {
     transport_opens: AtomicU64,
     events_offered: AtomicU64,
     other_invocation_events: AtomicU64,
+    uploads: Arc<UploadCounts>,
     error: Mutex<Option<String>>,
 }
 
@@ -329,6 +341,8 @@ impl PublishProgress {
             transport_opens: self.transport_opens.load(Ordering::Relaxed),
             events_offered: self.events_offered.load(Ordering::Relaxed),
             other_invocation_events: self.other_invocation_events.load(Ordering::Relaxed),
+            artifacts_uploaded: self.uploads.uploaded.load(Ordering::Relaxed),
+            artifacts_failed: self.uploads.failed.load(Ordering::Relaxed),
             error: self.error.lock().unwrap().clone(),
         }
     }
@@ -400,7 +414,26 @@ impl BesClient {
                 .map(Arc::new),
             tls: config.bes_tls.clone(),
         };
-        Ok(Self { config, connection })
+        // The CAS is dialled with the stream's own headers, credential helper and TLS files, as
+        // `[bes] connection = re_client` hands the stream the remote execution client's.
+        let upload = match &config.artifact_upload {
+            Some(upload) if config.event_format == BesEventFormat::Bazel => Some(UploadTarget {
+                endpoint: bes_backend(Some(&upload.backend))?,
+                headers: connection.headers.clone(),
+                credential_helper: connection.credential_helper.clone(),
+                tls: connection.tls.clone(),
+                channel: config.channel.clone(),
+                connect_timeout: config.grpc_timeout,
+                cas: upload.cas.clone(),
+                max_bytes: upload.max_bytes,
+            }),
+            _ => None,
+        };
+        Ok(Self {
+            config,
+            connection,
+            upload,
+        })
     }
 
     /// Starts streaming `spool`'s events, as the invocation `trace_id` names, on the current
@@ -442,11 +475,21 @@ impl BesClient {
         let mut consecutive_failures = 0;
         // Whether the credential helper was asked afresh since the stream last moved on.
         let mut credentials_refreshed = false;
+        // One for the publication, so that a blob is written once whatever the attempts.
+        let uploader = self
+            .upload
+            .clone()
+            .map(|target| CasUploader::new(target, progress.uploads.clone()));
         loop {
             progress.attempts.fetch_add(1, Ordering::Relaxed);
             let acked_before = progress.acked.load(Ordering::Relaxed);
             let failure = match self
-                .attempt(&spool, invocation_id.as_deref(), &progress)
+                .attempt(
+                    &spool,
+                    invocation_id.as_deref(),
+                    &progress,
+                    uploader.as_ref(),
+                )
                 .await
             {
                 Ok(()) => return progress.report(true),
@@ -520,6 +563,7 @@ impl BesClient {
         spool: &SpoolSource,
         invocation_id: Option<&str>,
         progress: &PublishProgress,
+        uploader: Option<&CasUploader>,
     ) -> Result<(), AttemptFailure> {
         let spool_failure = |e: std::io::Error| AttemptFailure {
             status: Status::data_loss(format!("reading the spool: {e}")),
@@ -527,14 +571,19 @@ impl BesClient {
             spool: true,
         };
         let mut reader = spool.reader().map_err(spool_failure)?;
-        let mut pass = Pass::new(self, invocation_id, progress);
+        let mut pass = Pass::new(self, invocation_id, progress, uploader);
         loop {
             let item = tokio::select! {
                 item = reader.next() => item.map_err(spool_failure)?,
                 // `next` waits only for the writer's notification, so it is cancelled between
                 // frames, never inside one.
                 () = tokio::time::sleep(IDLE_CHECK_INTERVAL) => {
-                    if let Err(status) = pass.check_transport().await {
+                    // Events whose writes ended while the spool was quiet go out now.
+                    let checked = match pass.flush_ready(false).await {
+                        Ok(()) => pass.check_transport().await,
+                        Err(status) => Err(status),
+                    };
+                    if let Err(status) = checked {
                         return Err(AttemptFailure {
                             status,
                             progressed: pass.caught_up,
@@ -706,6 +755,13 @@ impl TransportProgress {
 struct Pass<'a> {
     client: &'a BesClient,
     progress: &'a PublishProgress,
+    uploader: Option<&'a CasUploader>,
+    /// Events numbered and not yet handed to the transport, oldest first: an event waits for
+    /// its files' writes, and every later event waits behind it, since the server takes
+    /// events in sequence-number order.
+    pending: VecDeque<PendingEvent>,
+    /// The inline contents of `pending`'s files.
+    pending_bytes: usize,
     invocation_id: Option<String>,
     converter: Option<BazelEventConverter>,
     /// The next request's sequence number. Sequence numbers start at 1.
@@ -736,6 +792,7 @@ impl<'a> Pass<'a> {
         client: &'a BesClient,
         invocation_id: Option<&str>,
         progress: &'a PublishProgress,
+        uploader: Option<&'a CasUploader>,
     ) -> Self {
         let converter = (client.config.event_format == BesEventFormat::Bazel).then(|| {
             let mut converter = BazelEventConverter::new_with_options(
@@ -749,6 +806,9 @@ impl<'a> Pass<'a> {
         Self {
             client,
             progress,
+            uploader,
+            pending: VecDeque::new(),
+            pending_bytes: 0,
             invocation_id: invocation_id.map(str::to_owned),
             converter,
             next_sequence_number: 1,
@@ -832,15 +892,8 @@ impl<'a> Pass<'a> {
                         break;
                     };
                     let events = converter.convert(self.next_sequence_number, part);
-                    for mut event in events {
-                        if let Some(cas_uri) = &self.client.config.cas_uri {
-                            cas_uri.name_test_outputs(&mut event);
-                        }
-                        self.send(BuildEvent {
-                            event_time: parsed.event_time,
-                            event: Some(build_event::Event::BazelEvent(encode_bep_event(&event))),
-                        })
-                        .await?;
+                    for event in events {
+                        self.send_bazel(parsed.event_time, event).await?;
                     }
                 }
             }
@@ -870,6 +923,8 @@ impl<'a> Pass<'a> {
     /// The spool ended: sends the final event a server keys on, when the command's end never
     /// came, and the stream's finish.
     async fn finish(&mut self) -> Result<(), Status> {
+        // The stream's end waits for its writes, so that the files it names exist when it ends.
+        self.flush_ready(true).await?;
         if self.next_sequence_number == 1 {
             // Nothing to stream.
             return Ok(());
@@ -899,15 +954,100 @@ impl<'a> Pass<'a> {
         .await
     }
 
-    async fn send(&mut self, event: BuildEvent) -> Result<(), Status> {
+    /// Numbers the next event, and says whether the server still needs it.
+    fn number_next(&mut self) -> Option<i64> {
         let sequence_number = self.next_sequence_number;
         self.next_sequence_number += 1;
         self.progress
             .events
             .fetch_max(sequence_number, Ordering::Relaxed);
-        if sequence_number <= self.resume_after {
+        (sequence_number > self.resume_after).then_some(sequence_number)
+    }
+
+    async fn send(&mut self, event: BuildEvent) -> Result<(), Status> {
+        let Some(sequence_number) = self.number_next() else {
             return Ok(());
+        };
+        if self.pending.is_empty() {
+            return self.hand(sequence_number, event).await;
         }
+        self.pending.push_back(PendingEvent {
+            sequence_number,
+            bytes: 0,
+            body: PendingBody::Ready(event),
+        });
+        self.flush_ready(false).await
+    }
+
+    /// Sends a Bazel event once the inline files it names are written, or failed to be. Waiting
+    /// here holds only the events behind it: the spool is read on, until `MAX_QUEUED_BYTES` of
+    /// inline contents wait.
+    async fn send_bazel(
+        &mut self,
+        event_time: Option<Timestamp>,
+        mut event: bazel_bep_proto::build_event_stream::BuildEvent,
+    ) -> Result<(), Status> {
+        if let Some(cas_uri) = &self.client.config.cas_uri {
+            cas_uri.name_test_outputs(&mut event);
+        }
+        let Some(sequence_number) = self.number_next() else {
+            return Ok(());
+        };
+        let files = match self.uploader {
+            Some(uploader) => uploader.start(&mut event),
+            None => Vec::new(),
+        };
+        if files.is_empty() && self.pending.is_empty() {
+            return self
+                .hand(sequence_number, bazel_build_event(event_time, &event))
+                .await;
+        }
+        let bytes = files.iter().map(PendingFile::size).sum();
+        self.pending_bytes += bytes;
+        self.pending.push_back(PendingEvent {
+            sequence_number,
+            bytes,
+            body: PendingBody::Bazel {
+                event_time,
+                event: Box::new(event),
+                files,
+            },
+        });
+        self.flush_ready(false).await
+    }
+
+    /// Hands the transport the pending events whose writes are done, in order. With `wait`, or
+    /// once too many contents wait, it waits for the oldest event's writes instead of stopping
+    /// there.
+    async fn flush_ready(&mut self, wait: bool) -> Result<(), Status> {
+        while let Some(front) = self.pending.front() {
+            if !front.is_ready() {
+                if !wait && self.pending_bytes <= MAX_QUEUED_BYTES {
+                    return Ok(());
+                }
+                futures::future::join_all(front.outcomes()).await;
+            }
+            let front = self.pending.pop_front().expect("checked above");
+            self.pending_bytes -= front.bytes;
+            let event = match front.body {
+                PendingBody::Ready(event) => event,
+                PendingBody::Bazel {
+                    event_time,
+                    mut event,
+                    files,
+                } => {
+                    if let Some(uploader) = self.uploader {
+                        uploader.finish(&mut event, &files);
+                    }
+                    bazel_build_event(event_time, &event)
+                }
+            };
+            self.hand(front.sequence_number, event).await?;
+        }
+        Ok(())
+    }
+
+    async fn hand(&mut self, sequence_number: i64, event: BuildEvent) -> Result<(), Status> {
         let invocation_id = self
             .invocation_id
             .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
@@ -1055,6 +1195,47 @@ impl<'a> Pass<'a> {
     }
 }
 
+struct PendingEvent {
+    sequence_number: i64,
+    bytes: usize,
+    body: PendingBody,
+}
+
+enum PendingBody {
+    Ready(BuildEvent),
+    Bazel {
+        event_time: Option<Timestamp>,
+        event: Box<bazel_bep_proto::build_event_stream::BuildEvent>,
+        files: Vec<PendingFile>,
+    },
+}
+
+impl PendingEvent {
+    fn is_ready(&self) -> bool {
+        match &self.body {
+            PendingBody::Ready(_) => true,
+            PendingBody::Bazel { files, .. } => files.iter().all(PendingFile::is_done),
+        }
+    }
+
+    fn outcomes(&self) -> Vec<impl Future<Output = bool> + use<>> {
+        match &self.body {
+            PendingBody::Ready(_) => Vec::new(),
+            PendingBody::Bazel { files, .. } => files.iter().map(PendingFile::outcome).collect(),
+        }
+    }
+}
+
+fn bazel_build_event(
+    event_time: Option<Timestamp>,
+    event: &bazel_bep_proto::build_event_stream::BuildEvent,
+) -> BuildEvent {
+    BuildEvent {
+        event_time,
+        event: Some(build_event::Event::BazelEvent(encode_bep_event(event))),
+    }
+}
+
 struct ParsedMessage {
     event_time: Option<Timestamp>,
     buck_event: buck2_data::BuckEvent,
@@ -1171,7 +1352,7 @@ fn map_transport_error(err: tonic::transport::Error) -> Status {
 
 /// The configured headers, then the credential helper's for `endpoint`, as metadata on
 /// `request`. A helper header replaces a configured header of the same name.
-async fn attach_headers<T>(
+pub(crate) async fn attach_headers<T>(
     request: &mut tonic::Request<T>,
     headers: &[(String, String)],
     credential_helper: Option<&CredentialHelper>,
@@ -1204,7 +1385,7 @@ async fn attach_headers<T>(
     Ok(())
 }
 
-fn endpoint_for(
+pub(crate) fn endpoint_for(
     uri: &str,
     connect_timeout: Duration,
     tls: &BesTls,
@@ -1242,7 +1423,10 @@ fn endpoint_for(
 /// src/transport/channel/endpoint.rs:547), so a peer that accepts the connection and then says
 /// nothing holds the TLS handshake for as long as TCP stays up. The whole connection gets the
 /// same bound here.
-async fn connect_within(endpoint: &Endpoint, timeout: Duration) -> Result<Channel, Status> {
+pub(crate) async fn connect_within(
+    endpoint: &Endpoint,
+    timeout: Duration,
+) -> Result<Channel, Status> {
     match tokio::time::timeout(timeout, endpoint.connect()).await {
         Ok(connected) => connected.map_err(map_transport_error),
         Err(_) => {

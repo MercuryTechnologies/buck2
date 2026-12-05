@@ -26,6 +26,10 @@ pub struct DrainReport {
     pub events_offered: u64,
     /// Events of another invocation than the stream's, which it does not carry.
     pub other_invocation_events: u64,
+    /// Inline files written to the CAS, which the stream names by URI, counted once a blob.
+    pub artifacts_uploaded: u64,
+    /// Inline files whose Write failed, which the stream carries inline, counted once a blob.
+    pub artifacts_failed: u64,
     /// The last failure, if any.
     pub error: Option<String>,
 }

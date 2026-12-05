@@ -16,6 +16,15 @@ use bes_grpc_proto::google::devtools::build::v1::PublishLifecycleEventRequest;
 use bes_grpc_proto::google::devtools::build::v1::publish_build_event_server::PublishBuildEvent;
 use bes_grpc_proto::google::devtools::build::v1::publish_build_event_server::PublishBuildEventServer;
 use buck2_wrapper_common::invocation_id::TraceId;
+use google_grpc_proto::google::bytestream::QueryWriteStatusRequest;
+use google_grpc_proto::google::bytestream::QueryWriteStatusResponse;
+use google_grpc_proto::google::bytestream::ReadRequest;
+use google_grpc_proto::google::bytestream::ReadResponse;
+use google_grpc_proto::google::bytestream::WriteRequest;
+use google_grpc_proto::google::bytestream::WriteResponse;
+use google_grpc_proto::google::bytestream::byte_stream_server::ByteStream;
+use google_grpc_proto::google::bytestream::byte_stream_server::ByteStreamServer;
+use sha2::Digest as _;
 
 use super::*;
 use crate::spool::SpoolWriter;
@@ -1305,4 +1314,195 @@ fn test_outputs_with_a_digest_are_named_in_the_cas() {
         result.test_action_output[0].file,
         Some(file::File::Contents(b"log".to_vec()))
     );
+}
+
+/// A CAS that records each Write's resource name and bytes, or refuses every Write.
+#[derive(Clone, Default)]
+struct FakeCas {
+    refuse: bool,
+    writes: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+}
+
+#[tonic::async_trait]
+impl ByteStream for FakeCas {
+    type ReadStream = ReceiverStream<Result<ReadResponse, Status>>;
+
+    async fn read(
+        &self,
+        _request: tonic::Request<ReadRequest>,
+    ) -> Result<tonic::Response<Self::ReadStream>, Status> {
+        Err(Status::unimplemented("read"))
+    }
+
+    async fn write(
+        &self,
+        request: tonic::Request<tonic::Streaming<WriteRequest>>,
+    ) -> Result<tonic::Response<WriteResponse>, Status> {
+        if self.refuse {
+            return Err(Status::unavailable("injected CAS failure"));
+        }
+        let mut inbound = request.into_inner();
+        let mut resource_name = String::new();
+        let mut data = Vec::new();
+        while let Some(request) = inbound.message().await? {
+            if resource_name.is_empty() {
+                resource_name = request.resource_name;
+            }
+            data.extend(request.data);
+            if request.finish_write {
+                break;
+            }
+        }
+        let committed_size = data.len() as i64;
+        self.writes.lock().unwrap().push((resource_name, data));
+        Ok(tonic::Response::new(WriteResponse { committed_size }))
+    }
+
+    async fn query_write_status(
+        &self,
+        _request: tonic::Request<QueryWriteStatusRequest>,
+    ) -> Result<tonic::Response<QueryWriteStatusResponse>, Status> {
+        Err(Status::unimplemented("query_write_status"))
+    }
+}
+
+async fn serve_cas(cas: FakeCas) -> String {
+    let (listener, endpoint) = listen().await;
+    tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(ByteStreamServer::new(cas))
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+    );
+    endpoint
+}
+
+fn uploading_client_for(bes: &str, cas: &str) -> BesClient {
+    let backend = cas.replacen("http://", "grpc://", 1);
+    let config = BesConfig {
+        bes_backend: Some(bes.replacen("http://", "grpc://", 1)),
+        retry_backoff: Duration::from_millis(20),
+        retry_window: Duration::from_secs(5),
+        grpc_timeout: Duration::from_secs(2),
+        event_format: BesEventFormat::Bazel,
+        artifact_upload: Some(ArtifactUploadConfig {
+            cas: CasUri::from_re_address(&backend, Some("main")).unwrap(),
+            backend,
+            max_bytes: crate::cas_upload::DEFAULT_MAX_BYTES,
+        }),
+        ..BesConfig::default()
+    };
+    // SAFETY: as in `client_for`.
+    BesClient::new(unsafe { fbinit::assume_init() }, config).expect("client")
+}
+
+fn command_profiles(events: &[BazelEvent]) -> Vec<bazel_bep_proto::build_event_stream::File> {
+    events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            Some(Payload::BuildToolLogs(logs)) => Some(logs.log.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|file| file.name == crate::bazel_converter::COMMAND_PROFILE_NAME)
+        .collect()
+}
+
+/// The command profile, which BuildBuddy's Timing tab reads only by `bytestream://` URI, reaches
+/// the CAS, and the stream names it there. A pass after the first stream failed gives the same
+/// events and writes no blob again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_command_profile_is_written_to_the_cas_and_named_by_uri() {
+    let trace_id = TraceId::new().to_string();
+    let messages = command(&trace_id, 20);
+    let cas = FakeCas::default();
+    let cas_endpoint = serve_cas(cas.clone()).await;
+    let (endpoint, streams) = serve_recording(false, Some(3)).await;
+    let client = uploading_client_for(&endpoint, &cas_endpoint);
+    let dir = tempfile::tempdir().unwrap();
+    let report = client
+        .publish(closed_spool(dir.path(), &messages), &trace_id)
+        .finish(Duration::from_secs(30))
+        .await;
+    assert!(report.is_complete(), "{report:?}");
+    assert_eq!(report.artifacts_failed, 0);
+
+    let writes = cas.writes.lock().unwrap().clone();
+    assert_eq!(report.artifacts_uploaded, writes.len() as u64);
+    let mut hashes: Vec<String> = writes
+        .iter()
+        .map(|(_, data)| hex::encode(sha2::Sha256::digest(data).as_slice()))
+        .collect();
+    hashes.sort();
+    hashes.dedup();
+    assert_eq!(hashes.len(), writes.len(), "each blob is written once");
+
+    let streams = streams.lock().unwrap();
+    assert_eq!(streams.len(), 2);
+    let profiles = command_profiles(&bazel_events(&streams[1]));
+    assert!(!profiles.is_empty());
+    let authority = cas_endpoint.trim_start_matches("http://");
+    for profile in profiles {
+        let Some(bazel_bep_proto::build_event_stream::file::File::Uri(uri)) = &profile.file else {
+            panic!("the profile is named by URI: {profile:?}");
+        };
+        let (_, data) = writes
+            .iter()
+            .find(|(name, _)| {
+                name.ends_with(&format!("/blobs/{}/{}", profile.digest, profile.length))
+            })
+            .expect("the CAS holds the blob the URI names");
+        assert_eq!(
+            *uri,
+            format!(
+                "bytestream://{authority}/main/blobs/{}/{}",
+                profile.digest, profile.length
+            )
+        );
+        assert_eq!(data.len() as i64, profile.length);
+        let mut json = String::new();
+        std::io::Read::read_to_string(
+            &mut flate2::read::GzDecoder::new(data.as_slice()),
+            &mut json,
+        )
+        .unwrap();
+        assert!(json.contains("traceEvents"), "{json}");
+    }
+    let names: Vec<&str> = writes.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(
+        names.iter().all(|name| name.starts_with("main/uploads/")),
+        "{names:?}"
+    );
+}
+
+/// A Write that fails leaves its file inline, counted, and the stream ends as it would have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_whose_write_fails_is_sent_inline_and_counted() {
+    let trace_id = TraceId::new().to_string();
+    let messages = command(&trace_id, 5);
+    let cas = FakeCas {
+        refuse: true,
+        ..FakeCas::default()
+    };
+    let cas_endpoint = serve_cas(cas).await;
+    let (endpoint, streams) = serve_recording(false, None).await;
+    let client = uploading_client_for(&endpoint, &cas_endpoint);
+    let dir = tempfile::tempdir().unwrap();
+    let report = client
+        .publish(closed_spool(dir.path(), &messages), &trace_id)
+        .finish(Duration::from_secs(30))
+        .await;
+    assert!(report.is_complete(), "{report:?}");
+    assert_eq!(report.artifacts_uploaded, 0);
+    assert!(report.artifacts_failed > 0, "{report:?}");
+    let profiles = command_profiles(&bazel_events(&streams.lock().unwrap()[0]));
+    assert!(!profiles.is_empty());
+    for profile in profiles {
+        assert!(
+            matches!(
+                profile.file,
+                Some(bazel_bep_proto::build_event_stream::file::File::Contents(_))
+            ),
+            "{profile:?}"
+        );
+    }
 }

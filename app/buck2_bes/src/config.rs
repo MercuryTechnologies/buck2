@@ -41,6 +41,8 @@ use crate::bes_client::BesEventFormat;
 use crate::bes_client::BesTls;
 use crate::bes_client::CasUri;
 use crate::bes_client::DEFAULT_RETRY_WINDOW_SECS;
+use crate::cas_upload::ArtifactUploadConfig;
+use crate::cas_upload::DEFAULT_MAX_BYTES;
 use crate::env::expand_bes_config_env_vars_reporting;
 use crate::spool::DEFAULT_SPOOL_MAX_BYTES;
 
@@ -386,6 +388,42 @@ where
         build_metadata.push((key.trim().to_owned(), value.to_owned()));
     }
 
+    // The CAS takes the stream's rule for the RE client's addresses: the `tls` key wins over
+    // the scheme, so `grpc://host:443` beside `tls = true` is a TLS endpoint, as lab's config
+    // and nsc's spell one.
+    let artifact_upload = if event_format == BesEventFormat::Bazel
+        && config
+            .parse::<bool>(BuckconfigKeyRef {
+                section: "bes",
+                property: "bazel_artifact_upload",
+            })?
+            .unwrap_or(true)
+    {
+        let instance_name = get_trimmed(config, "bes", "bazel_artifact_upload_instance_name")
+            .or_else(|| get_trimmed(config, RE, "instance_name"));
+        let max_bytes = config
+            .parse::<usize>(BuckconfigKeyRef {
+                section: "bes",
+                property: "bazel_artifact_upload_max_bytes",
+            })?
+            .unwrap_or(DEFAULT_MAX_BYTES);
+        get_trimmed(config, "bes", "bazel_artifact_upload_backend")
+            .or_else(|| {
+                get_trimmed(config, RE, "cas_address")
+                    .or_else(|| get_trimmed(config, RE, "address"))
+                    .map(|address| grpc_backend(&address, re_tls_key).0)
+            })
+            .and_then(|backend| {
+                Some(ArtifactUploadConfig {
+                    cas: CasUri::from_re_address(&backend, instance_name.as_deref())?,
+                    backend,
+                    max_bytes,
+                })
+            })
+    } else {
+        None
+    };
+
     let set = |property: &str| get_trimmed(config, RE, property).is_some();
     let shared = set("address");
     let remote_services = BesRemoteServices {
@@ -441,6 +479,7 @@ where
                     get_trimmed(config, RE, "instance_name").as_deref(),
                 )
             }),
+        artifact_upload,
         channel: BesChannelSettings {
             grpc_keepalive_time_secs: config.parse(BuckconfigKeyRef {
                 section: RE,
@@ -634,6 +673,49 @@ mod tests {
         let config = load(dir.path(), &["buck2", "build"]).await;
         let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
         assert!(!bes.upload_test_outputs);
+    }
+
+    /// A Bazel-format stream writes its inline files to the RE client's CAS, over TLS when the
+    /// `tls` key says so whatever the scheme, unless `[bes] bazel_artifact_upload` is off.
+    #[tokio::test]
+    async fn artifact_uploads_go_to_the_re_clients_cas() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = |extra: &str| {
+            format!(
+                "[cells]\n  root = .\n\n[bes]\n  backend = grpc://bes.example:1985\n{extra}\n[buck2_re_client]\n  cas_address = grpc://cas.example:443\n  tls = true\n  instance_name = main\n"
+            )
+        };
+        write(dir.path(), ".buckconfig", &body("  event_format = bazel\n"));
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert_eq!(
+            bes.artifact_upload,
+            Some(ArtifactUploadConfig {
+                backend: "grpcs://cas.example:443".to_owned(),
+                cas: CasUri {
+                    authority: "cas.example:443".to_owned(),
+                    instance_name: "main".to_owned(),
+                },
+                max_bytes: DEFAULT_MAX_BYTES,
+            })
+        );
+
+        write(
+            dir.path(),
+            ".buckconfig",
+            &body("  event_format = bazel\n  bazel_artifact_upload = false\n"),
+        );
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert_eq!(bes.artifact_upload, None);
+
+        write(dir.path(), ".buckconfig", &body(""));
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert_eq!(
+            bes.artifact_upload, None,
+            "a Buck-format stream carries no files"
+        );
     }
 
     /// `[bes] connection = re_client` asks the RE client's credential helper too, as the

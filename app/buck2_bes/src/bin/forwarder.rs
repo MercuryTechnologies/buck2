@@ -143,6 +143,8 @@ struct Summary {
     acked_spool_offset: u64,
     attempts: u64,
     other_invocation_events: u64,
+    artifacts_uploaded: u64,
+    artifacts_failed: u64,
     drain_complete: Option<bool>,
     unacked_events: Option<u64>,
     elapsed_ms: u128,
@@ -174,6 +176,8 @@ impl Summary {
             "acked_spool_offset": self.acked_spool_offset,
             "attempts": self.attempts,
             "other_invocation_events": self.other_invocation_events,
+            "artifacts_uploaded": self.artifacts_uploaded,
+            "artifacts_failed": self.artifacts_failed,
             "drain_complete": self.drain_complete,
             "unacked_events": self.unacked_events,
             "elapsed_ms": self.elapsed_ms,
@@ -404,6 +408,14 @@ fn run(summary: &mut Summary, paths: &Paths) -> Result<(), String> {
         summary.acked_spool_offset = report.acked_spool_offset;
         summary.attempts = report.attempts;
         summary.other_invocation_events = report.other_invocation_events;
+        summary.artifacts_uploaded = report.artifacts_uploaded;
+        summary.artifacts_failed = report.artifacts_failed;
+        if report.artifacts_failed > 0 {
+            summary.say(format!(
+                "{} files were not written to the CAS and went inline, where BuildBuddy does not show them",
+                report.artifacts_failed
+            ));
+        }
         summary.drain_complete = Some(report.is_complete());
         summary.unacked_events = Some(report.unacked_events());
         if let Some(error) = report.error {
