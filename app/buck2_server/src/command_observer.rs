@@ -27,6 +27,7 @@ use buck2_common::invocation_paths::TenantPaths;
 use buck2_core::fs::project::ProjectRoot;
 use buck2_data::ClientMetadata;
 use buck2_events::BuckEvent;
+use buck2_fs::paths::abs_path::AbsPath;
 use buck2_settings::EventForwarding;
 use buck2_util::late_binding::LateBinding;
 use buck2_wrapper_common::invocation_id::TraceId;
@@ -68,6 +69,9 @@ pub struct StartedCommand<'a> {
     pub client_metadata: &'a [ClientMetadata],
     /// The daemon's `event_forwarding` Buck settings.
     pub event_forwarding_settings: &'a EventForwarding,
+    /// The Build Event Service forwarder to start for the command when `event_forwarding` is
+    /// off: set when the project's buckconfig names a Build Event Service.
+    pub bes_forwarder: Option<&'a AbsPath>,
     pub start_time: SystemTime,
 }
 
@@ -83,6 +87,7 @@ impl ObservedCommand {
         client_ctx: &ClientContext,
         paths: &TenantPaths,
         event_forwarding_settings: &EventForwarding,
+        bes_forwarder: Option<&AbsPath>,
     ) -> buck2_error::Result<Self> {
         let Some(observer) = *COMMAND_LIFECYCLE_OBSERVER.get()? else {
             return Ok(Self::default());
@@ -94,6 +99,7 @@ impl ObservedCommand {
             project_root: paths.project_root(),
             client_metadata: &client_ctx.client_metadata,
             event_forwarding_settings,
+            bes_forwarder,
             start_time: SystemTime::now(),
         })))
     }
