@@ -725,7 +725,9 @@ impl<'a> Pass<'a> {
         let Some(data) = event.data.as_ref() else {
             return Ok(());
         };
-        if !should_send_event_data(data, true, false) {
+        // A Bazel-format stream keeps the spans its command profile is drawn from, as the lab line's
+        // sink did for a Bazel-format sink (`preserve_bazel_logs`).
+        if !should_send_event_data(data, true, self.converter.is_some()) {
             return Ok(());
         }
         let parsed = ParsedMessage::from_event(*event);

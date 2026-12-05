@@ -4324,6 +4324,12 @@ fn finished_aborts_announced_events_without_payloads() {
 fn command_profile_includes_buck_spans_and_lanes() {
     let mut converter = BazelEventConverter::default();
     let target = configured_target();
+    let re_platform = buck2_data::RePlatform {
+        properties: vec![buck2_data::re_platform::Property {
+            name: "container-image".to_owned(),
+            value: "linux".to_owned(),
+        }],
+    };
     let command_start = trace_event_at(
         1,
         0,
@@ -4331,7 +4337,11 @@ fn command_profile_includes_buck_spans_and_lanes() {
         buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
             data: Some(buck2_data::span_start_event::Data::Command(
                 buck2_data::CommandStart {
-                    cli_args: vec!["buck2".to_owned(), "build".to_owned(), "//:main".to_owned()],
+                    cli_args: vec![
+                        "buck2".to_owned(),
+                        "build".to_owned(),
+                        "//:main".to_owned(),
+                    ],
                     data: Some(buck2_data::command_start::Data::Build(
                         buck2_data::BuildCommandStart {},
                     )),
@@ -4408,6 +4418,94 @@ fn command_profile_includes_buck_spans_and_lanes() {
     );
     converter.convert(4, &action_start);
 
+    let remote_stage_start = trace_event_at(
+        4,
+        3,
+        13_000,
+        buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
+            data: Some(buck2_data::span_start_event::Data::ExecutorStage(
+                buck2_data::ExecutorStageStart {
+                    stage: Some(buck2_data::executor_stage_start::Stage::Re(
+                        buck2_data::ReStage {
+                            stage: Some(buck2_data::re_stage::Stage::Execute(
+                                buck2_data::ReExecute {
+                                    action_digest: "action-digest".to_owned(),
+                                    platform: Some(re_platform.clone()),
+                                    action_key: Some("action-key".to_owned()),
+                                    use_case: "buck2-default".to_owned(),
+                                    persistent_worker: false,
+                                },
+                            )),
+                        },
+                    )),
+                },
+            )),
+        }),
+    );
+    converter.convert(5, &remote_stage_start);
+
+    let remote_request_start = trace_event_at(
+        5,
+        4,
+        14_000,
+        buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
+            data: Some(buck2_data::span_start_event::Data::RemoteRequest(
+                buck2_data::RemoteRequestStart {
+                    service: "CAS".to_owned(),
+                    method: "FindMissingBlobs".to_owned(),
+                    action_digest: Some("action-digest".to_owned()),
+                    action_id: Some("action-id".to_owned()),
+                    target: Some("//pkg:main".to_owned()),
+                    action_mnemonic: Some("write".to_owned()),
+                    use_case: "buck2-default".to_owned(),
+                    digest_count: Some(3),
+                    bytes: Some(42),
+                    ..Default::default()
+                },
+            )),
+        }),
+    );
+    converter.convert(6, &remote_request_start);
+
+    let remote_request_end = trace_event_at(
+        5,
+        4,
+        16_000,
+        buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
+            data: Some(buck2_data::span_end_event::Data::RemoteRequest(
+                buck2_data::RemoteRequestEnd {
+                    success: true,
+                    digest_count: Some(3),
+                    bytes: Some(42),
+                    ..Default::default()
+                },
+            )),
+            duration: Some(prost_types::Duration {
+                seconds: 0,
+                nanos: 2_000_000,
+            }),
+            ..Default::default()
+        }),
+    );
+    converter.convert(7, &remote_request_end);
+
+    let remote_stage_end = trace_event_at(
+        4,
+        3,
+        18_000,
+        buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
+            data: Some(buck2_data::span_end_event::Data::ExecutorStage(
+                buck2_data::ExecutorStageEnd::default(),
+            )),
+            duration: Some(prost_types::Duration {
+                seconds: 0,
+                nanos: 5_000_000,
+            }),
+            ..Default::default()
+        }),
+    );
+    converter.convert(8, &remote_stage_end);
+
     let action_end = trace_event_at(
         3,
         1,
@@ -4418,8 +4516,113 @@ fn command_profile_includes_buck_spans_and_lanes() {
                     key: Some(action_key),
                     kind: buck2_data::ActionKind::Write as i32,
                     name: Some(action_name),
-                    execution_kind: buck2_data::ActionExecutionKind::Local as i32,
+                    execution_kind: buck2_data::ActionExecutionKind::Remote as i32,
                     output_size: 42,
+                    commands: vec![buck2_data::CommandExecution {
+                        details: Some(buck2_data::CommandExecutionDetails {
+                            command_kind: Some(buck2_data::CommandExecutionKind {
+                                command: Some(
+                                    buck2_data::command_execution_kind::Command::RemoteCommand(
+                                        buck2_data::RemoteCommand {
+                                            action_digest: "action-digest".to_owned(),
+                                            cache_hit: false,
+                                            queue_time: Some(prost_types::Duration {
+                                                seconds: 0,
+                                                nanos: 2_000_000,
+                                            }),
+                                            details: Some(buck2_data::RemoteCommandDetails {
+                                                session_id: Some("re-session".to_owned()),
+                                                use_case: "buck2-default".to_owned(),
+                                                platform: Some(re_platform),
+                                                persistent_worker: false,
+                                            }),
+                                            cache_hit_type: buck2_data::RemoteCommandOrigin::Executed
+                                                as i32,
+                                            remote_dep_file_key: None,
+                                            materialized_inputs_for_failed: Vec::new(),
+                                            materialized_outputs_for_failed_actions: Vec::new(),
+                                            re_worker: None,
+                                        },
+                                    ),
+                                ),
+                            }),
+                            metadata: Some(buck2_data::CommandExecutionMetadata {
+                                wall_time: Some(prost_types::Duration {
+                                    seconds: 0,
+                                    nanos: 20_000_000,
+                                }),
+                                execution_time: Some(prost_types::Duration {
+                                    seconds: 0,
+                                    nanos: 12_000_000,
+                                }),
+                                queue_duration: Some(prost_types::Duration {
+                                    seconds: 0,
+                                    nanos: 2_000_000,
+                                }),
+                                remote_execution_timing: Some(
+                                    buck2_data::RemoteExecutionTiming {
+                                        worker: "executor-1".to_owned(),
+                                        queued_timestamp: Some(prost_types::Timestamp {
+                                            seconds: 1,
+                                            nanos: 13_000_000,
+                                        }),
+                                        worker_start_timestamp: Some(prost_types::Timestamp {
+                                            seconds: 1,
+                                            nanos: 15_000_000,
+                                        }),
+                                        input_fetch_start_timestamp: Some(
+                                            prost_types::Timestamp {
+                                                seconds: 1,
+                                                nanos: 16_000_000,
+                                            },
+                                        ),
+                                        input_fetch_completed_timestamp: Some(
+                                            prost_types::Timestamp {
+                                                seconds: 1,
+                                                nanos: 18_000_000,
+                                            },
+                                        ),
+                                        execution_start_timestamp: Some(
+                                            prost_types::Timestamp {
+                                                seconds: 1,
+                                                nanos: 19_000_000,
+                                            },
+                                        ),
+                                        execution_completed_timestamp: Some(
+                                            prost_types::Timestamp {
+                                                seconds: 1,
+                                                nanos: 27_000_000,
+                                            },
+                                        ),
+                                        output_upload_start_timestamp: Some(
+                                            prost_types::Timestamp {
+                                                seconds: 1,
+                                                nanos: 27_000_000,
+                                            },
+                                        ),
+                                        output_upload_completed_timestamp: Some(
+                                            prost_types::Timestamp {
+                                                seconds: 1,
+                                                nanos: 30_000_000,
+                                            },
+                                        ),
+                                        worker_completed_timestamp: Some(
+                                            prost_types::Timestamp {
+                                                seconds: 1,
+                                                nanos: 31_000_000,
+                                            },
+                                        ),
+                                    },
+                                ),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                        status: Some(buck2_data::command_execution::Status::Success(
+                            buck2_data::command_execution::Success {},
+                        )),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 },
             ))),
@@ -4430,7 +4633,7 @@ fn command_profile_includes_buck_spans_and_lanes() {
             ..Default::default()
         }),
     );
-    converter.convert(5, &action_end);
+    converter.convert(9, &action_end);
 
     let command_end = trace_event_at(
         1,
@@ -4453,7 +4656,7 @@ fn command_profile_includes_buck_spans_and_lanes() {
             ..Default::default()
         }),
     );
-    let events = converter.convert(6, &command_end);
+    let events = converter.convert(10, &command_end);
     let logs = events
         .iter()
         .find_map(|event| match event.payload.as_ref() {
@@ -4496,6 +4699,91 @@ fn command_profile_includes_buck_spans_and_lanes() {
         trace_events
             .iter()
             .any(|event| event["name"] == "write:main //pkg:main")
+    );
+    let action_profile_event = trace_events
+        .iter()
+        .find(|event| event["name"] == "write:main //pkg:main")
+        .expect("action profile event");
+    assert_eq!(action_profile_event["args"]["strategy"], "remote");
+    assert_eq!(
+        action_profile_event["args"]["action_digest"],
+        "action-digest"
+    );
+    assert_eq!(
+        action_profile_event["args"]["remote_use_case"],
+        "buck2-default"
+    );
+    assert_eq!(
+        action_profile_event["args"]["remote_session_id"],
+        "re-session"
+    );
+    assert_eq!(
+        action_profile_event["args"]["remote_platform"],
+        "container-image=linux"
+    );
+    assert_eq!(action_profile_event["args"]["remote_queue_time_ms"], 2);
+
+    let remote_stage_profile_event = trace_events
+        .iter()
+        .find(|event| event["name"] == "remote execute")
+        .expect("remote execute profile event");
+    assert_eq!(
+        remote_stage_profile_event["args"]["action_digest"],
+        "action-digest"
+    );
+    assert_eq!(
+        remote_stage_profile_event["args"]["remote_use_case"],
+        "buck2-default"
+    );
+    assert_eq!(
+        remote_stage_profile_event["args"]["action_key"],
+        "action-key"
+    );
+    assert_eq!(
+        remote_stage_profile_event["args"]["remote_platform"],
+        "container-image=linux"
+    );
+
+    let remote_request_profile_event = trace_events
+        .iter()
+        .find(|event| event["name"] == "CAS FindMissingBlobs")
+        .expect("remote request profile event");
+    assert_eq!(
+        remote_request_profile_event["args"]["action_digest"],
+        "action-digest"
+    );
+    assert_eq!(
+        remote_request_profile_event["args"]["action_id"],
+        "action-id"
+    );
+    assert_eq!(remote_request_profile_event["args"]["target"], "//pkg:main");
+    assert_eq!(
+        remote_request_profile_event["args"]["use_case"],
+        "buck2-default"
+    );
+    assert_eq!(remote_request_profile_event["args"]["digest_count"], 3);
+    assert_eq!(remote_request_profile_event["args"]["bytes"], 42);
+    assert_eq!(remote_request_profile_event["args"]["success"], true);
+
+    let re_execution_phase = trace_events
+        .iter()
+        .find(|event| event["name"] == "RE execution")
+        .expect("remote execution phase profile event");
+    assert_eq!(re_execution_phase["cat"], "remote_execution");
+    assert_eq!(re_execution_phase["dur"], 8_000);
+    assert_eq!(re_execution_phase["args"]["phase"], "execution");
+    assert_eq!(re_execution_phase["args"]["worker"], "executor-1");
+    assert_eq!(re_execution_phase["args"]["action_digest"], "action-digest");
+    assert_eq!(re_execution_phase["args"]["target"], "//pkg:main");
+    assert!(
+        trace_events
+            .iter()
+            .any(|event| event["name"] == "RE input fetch")
+    );
+    assert!(
+        trace_events
+            .iter()
+            .any(|event| event["name"] == "RE output upload")
     );
 }
 

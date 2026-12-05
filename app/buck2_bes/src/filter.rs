@@ -33,8 +33,13 @@ pub fn should_send_event_data(
                 Some(
                     Data::ActionExecution(..)
                     | Data::AnalysisStage(..)
+                    | Data::CacheUpload(..)
+                    | Data::DepFileUpload(..)
                     | Data::ExecutorStage(..)
-                    | Data::Load(..),
+                    | Data::Load(..)
+                    | Data::Materialization(..)
+                    | Data::RemoteRequest(..)
+                    | Data::ReUpload(..),
                 ) if preserve_bazel_logs => true,
                 None => false,
                 _ => false,
@@ -51,6 +56,14 @@ pub fn should_send_event_data(
                     }
                     should_send_action_execution(a, upload_successful_action_events)
                 }
+                // The command profile's action stages and remote requests, which a Bazel stream's
+                // converter draws as the action's children.
+                Some(
+                    Data::AnalysisStage(..)
+                    | Data::ExecutorStage(..)
+                    | Data::RemoteRequest(..)
+                    | Data::ReUpload(..),
+                ) if preserve_bazel_logs => true,
                 Some(Data::Analysis(..)) => preserve_bazel_logs || !false,
                 Some(Data::Load(..)) => true,
                 Some(Data::CacheUpload(..)) => true,
