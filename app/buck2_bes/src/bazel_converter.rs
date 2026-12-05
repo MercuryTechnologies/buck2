@@ -1701,7 +1701,7 @@ impl BazelEventConverter {
                 }
             }
             Some(buck2_data::instant_event::Data::TargetPatterns(patterns)) => {
-                self.remember_target_patterns(patterns);
+                self.remember_target_patterns(patterns, events);
             }
             Some(buck2_data::instant_event::Data::TargetCfg(cfg)) => {
                 let mut metadata = BTreeMap::new();
@@ -2031,9 +2031,46 @@ impl BazelEventConverter {
         build_metadata_event_with_defaults(&self.build_metadata, metadata)
     }
 
-    fn remember_target_patterns(&mut self, patterns: &buck2_data::ParsedTargetPatterns) {
+    fn remember_target_patterns(
+        &mut self,
+        patterns: &buck2_data::ParsedTargetPatterns,
+        events: &mut Vec<bep::BuildEvent>,
+    ) {
         let patterns = target_patterns_from_invocation_record(patterns);
+        self.expand_argfile_patterns(&patterns, events);
         self.remember_target_pattern_values(patterns);
+    }
+
+    /// A command whose patterns came from an argument file, as `buck2 build @targets` does,
+    /// announced the file's path as its pattern, and that PatternExpanded names no target: the
+    /// command line holds no label, and a build's goes out only as the command ends. BuildBuddy's
+    /// target tracker follows only the targets a PatternExpanded names (target_tracker.go
+    /// handleExpandedEvent at v2.310.0), so it showed none of them. Once the daemon has parsed
+    /// the file, each of its patterns gets a PatternExpanded of its own, ahead of the targets'
+    /// TargetConfigured, naming its target when the pattern is one label: what a test command
+    /// sends for each test target (`announce_late_test_target`), which a test command keeps.
+    fn expand_argfile_patterns(&self, parsed: &[String], events: &mut Vec<bep::BuildEvent>) {
+        if self.defer_target_setup_until_first_result {
+            return;
+        }
+        let Some(pending) = self.pending_patterns.as_ref() else {
+            return;
+        };
+        if !pending.iter().any(|pattern| is_argfile_pattern(pattern)) {
+            return;
+        }
+        for pattern in parsed.iter().collect::<BTreeSet<_>>() {
+            if is_argfile_pattern(pattern)
+                || self.pattern_id_announced_or_posted(std::slice::from_ref(pattern))
+            {
+                continue;
+            }
+            let children = exact_target_label_from_pattern(pattern)
+                .map(target_configured_id)
+                .into_iter()
+                .collect();
+            events.push(pattern_expanded_event(vec![pattern.clone()], children));
+        }
     }
 
     fn remember_cli_target_patterns(&mut self, command: &buck2_data::CommandStart) {
@@ -6836,6 +6873,12 @@ fn configured_target_children_from_exact_patterns_for_root_cell(
         .into_iter()
         .map(target_configured_id)
         .collect()
+}
+
+/// A command-line argument that names a file of arguments, as `@targets` does, rather than a
+/// target in a cell, as `@cell//pkg:name` does.
+fn is_argfile_pattern(pattern: &str) -> bool {
+    pattern.starts_with('@') && !pattern.contains("//")
 }
 
 fn exact_target_label_from_pattern(pattern: &str) -> Option<String> {
