@@ -924,6 +924,7 @@ fn replay(graph: &VersionedGraph, v: VersionNumber) -> (VersionedGraph, BranchId
                     priority,
                     injected: entry.injected,
                     value,
+                    serialized_bytes: 0,
                     row: DataKey::testing_new(1),
                 });
             }
@@ -1083,6 +1084,7 @@ fn replay_keeps_candidates_of_a_dirtied_key() {
         leaf_value.revision().expect("valid"),
     )]);
     let epsilon = graph.core.epsilon(key(2), v);
+    let sources = sources_of(&graph, key(2), v, deps.iter_keys());
     graph.update_computed(
         VersionedGraphKey::new(v, key(2)),
         ComputedValueUpdate {
@@ -1090,7 +1092,7 @@ fn replay_keeps_candidates_of_a_dirtied_key() {
             deps,
             epsilon,
         },
-        TrackedInvalidationPaths::clean(),
+        sources,
     );
     graph.assert_consistent();
     page_out(&mut graph, key(1), 5);

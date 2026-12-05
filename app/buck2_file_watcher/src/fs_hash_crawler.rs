@@ -155,10 +155,7 @@ impl FileWatcher for FsHashCrawler {
         vcs: SuspendVcs<'_>,
     ) -> buck2_error::Result<FileWatcherImage> {
         let (snapshot, vcs) = tokio::task::block_in_place(|| {
-            self.snapshot
-                .lock()
-                .unwrap()
-                .suspend_image(&self.root, vcs)
+            self.snapshot.lock().unwrap().suspend_image(&self.root, vcs)
         })?;
         Ok(FileWatcherImage {
             kind: FileWatcherImageKind::FsHashCrawler,
@@ -626,7 +623,10 @@ impl FsSnapshot {
         Ok((self.image_with(&contents), vcs))
     }
 
-    fn image_with(&self, contents: &BuckMutMap<IProjectRelativePath, ContentIds>) -> FsSnapshotImage {
+    fn image_with(
+        &self,
+        contents: &BuckMutMap<IProjectRelativePath, ContentIds>,
+    ) -> FsSnapshotImage {
         let started = self
             .started
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -1268,7 +1268,6 @@ mod tests {
         use std::time::SystemTime;
 
         use buck2_common::file_ops::baseline::FileSystemBaseline;
-        use buck2_core::cells::CellResolver;
         use buck2_core::fs::project::ProjectRoot;
         use buck2_core::fs::project_rel_path::ProjectRelativePath;
         use buck2_core::fs::project_rel_path::ProjectRelativePathBuf;
@@ -1276,8 +1275,8 @@ mod tests {
         use buck2_data::FileWatcherKind;
         use buck2_fs::fs_util::uncategorized as fs_util;
         use buck2_fs::paths::abs_path::AbsPathBuf;
-        use buck2_hash::BuckFixedSortedMap;
 
+        use super::no_ignores;
         use super::project;
         use super::write_aged;
         use crate::file_watcher::FileWatcherImage;
@@ -1294,6 +1293,7 @@ mod tests {
         use crate::fs_hash_crawler::FsSnapshot;
         use crate::fs_hash_crawler::ResumeScan;
         use crate::fs_hash_crawler::resume_scan;
+        use crate::ignores::FileWatcherIgnores;
 
         const M: FileWatcherEventType = FileWatcherEventType::Modify;
         const C: FileWatcherEventType = FileWatcherEventType::Create;
@@ -1307,21 +1307,16 @@ mod tests {
         struct Fixture {
             _tempdir: tempfile::TempDir,
             root: ProjectRoot,
-            cells: CellResolver,
-            ignores: BuckFixedSortedMap<
-                buck2_core::cells::name::CellName,
-                buck2_common::ignores::ignore_set::IgnoreSet,
-            >,
+            ignores: FileWatcherIgnores,
         }
 
         impl Fixture {
             fn new() -> buck2_error::Result<Self> {
-                let (tempdir, root, cells) = project(&[("root", "")])?;
+                let (tempdir, root) = project()?;
                 Ok(Self {
                     _tempdir: tempdir,
                     root,
-                    cells,
-                    ignores: BuckFixedSortedMap::default(),
+                    ignores: no_ignores(),
                 })
             }
 
@@ -1341,9 +1336,8 @@ mod tests {
 
             /// A suspend image of the files now, its contents read, with git's tree `vcs`.
             fn suspend(&self, vcs: Option<VcsTree>) -> buck2_error::Result<FileWatcherImage> {
-                let snapshot = FsSnapshot::build(&self.root, &self.cells, &self.ignores)?;
-                let (snapshot, vcs) =
-                    snapshot.suspend_image(&self.root, &self.cells, Box::new(move || vcs))?;
+                let snapshot = FsSnapshot::build(&self.root, &self.ignores)?;
+                let (snapshot, vcs) = snapshot.suspend_image(&self.root, Box::new(move || vcs))?;
                 Ok(FileWatcherImage {
                     kind: FileWatcherImageKind::FsHashCrawler,
                     baseline: FileSystemBaseline::unique().to_image(),
@@ -1360,7 +1354,6 @@ mod tests {
             ) -> buck2_error::Result<ResumeScan> {
                 resume_scan(
                     &self.root,
-                    &self.cells,
                     &self.ignores,
                     ResumeInput {
                         image,
@@ -1380,7 +1373,7 @@ mod tests {
         /// another inode, with another change time.
         fn foreign(image: &FileWatcherImage) -> FileWatcherImage {
             let mut image = image.clone();
-            for (_, _, entry) in &mut image.snapshot.entries {
+            for (_, entry) in &mut image.snapshot.entries {
                 if let EntryImage::File {
                     changed, ino, dev, ..
                 } = entry
@@ -1396,7 +1389,7 @@ mod tests {
         fn events(scan: &ResumeScan) -> Events {
             scan.events
                 .iter()
-                .map(|e| (e.cell_path.path().to_string(), e.event, e.kind))
+                .map(|e| (e.path.to_string(), e.event, e.kind))
                 .collect()
         }
 
@@ -1455,7 +1448,7 @@ mod tests {
                 .snapshot
                 .entries
                 .iter()
-                .filter_map(|(_, path, entry)| match entry {
+                .filter_map(|(path, entry)| match entry {
                     EntryImage::File { digest, .. } => Some((path.to_string(), digest.is_some())),
                     _ => None,
                 })
@@ -1606,13 +1599,8 @@ mod tests {
             assert_eq!(
                 scan.testing_dirtied(&fx.ignores),
                 (
-                    strings(&[
-                        "root//d/added",
-                        "root//d/deleted",
-                        "root//d/new",
-                        "root//d/old"
-                    ]),
-                    strings(&["root//d"])
+                    strings(&["d/added", "d/deleted", "d/new", "d/old"]),
+                    strings(&["d"])
                 )
             );
             Ok(())
@@ -1630,10 +1618,7 @@ mod tests {
             assert_eq!(events(&scan), set(&[("d/n", C, DIR), ("d/n/f", C, F)]));
             assert_eq!(
                 scan.testing_dirtied(&fx.ignores),
-                (
-                    strings(&["root//d/n/f"]),
-                    strings(&["root//d", "root//d/n"])
-                )
+                (strings(&["d/n/f"]), strings(&["d", "d/n"]))
             );
             Ok(())
         }
@@ -1651,7 +1636,7 @@ mod tests {
             assert_eq!(events(&scan), set(&[("d/x", C, DIR), ("d/x", D, F)]));
             assert_eq!(
                 scan.testing_dirtied(&fx.ignores),
-                (strings(&["root//d/x"]), strings(&["root//d"]))
+                (strings(&["d/x"]), strings(&["d"]))
             );
             Ok(())
         }
@@ -1771,9 +1756,9 @@ mod tests {
             assert_eq!(events(&scan), Events::new());
             assert_eq!(scan.vouched, 1);
             let later: Events = scan
-                .testing_changed_since(&fx.root, &fx.cells, &fx.ignores)?
+                .testing_changed_since(&fx.root, &fx.ignores)?
                 .into_iter()
-                .map(|e| (e.cell_path.path().to_string(), e.event, e.kind))
+                .map(|e| (e.path.to_string(), e.event, e.kind))
                 .collect();
             assert_eq!(later, set(&[("file", M, F)]));
             Ok(())
@@ -1859,7 +1844,7 @@ mod tests {
             let fx = Fixture::new()?;
             fx.aged("file", "aaaa")?;
             let mut image = fx.suspend(None)?;
-            for (_, _, entry) in &mut image.snapshot.entries {
+            for (_, entry) in &mut image.snapshot.entries {
                 if let EntryImage::File { digest, .. } = entry {
                     *digest = Some([7; 32]);
                 }
@@ -1888,7 +1873,6 @@ mod tests {
             fx.aged("scanned", "AAAA")?;
             let crawler = FsHashCrawler::resume(
                 &fx.root,
-                fx.cells.clone(),
                 fx.ignores.clone(),
                 ResumeInput {
                     image: &image,
@@ -1898,10 +1882,10 @@ mod tests {
             )?;
             fx.aged("later", "BBBBB")?;
             let sync = || -> buck2_error::Result<Vec<String>> {
-                let now = FsSnapshot::build(&fx.root, &fx.cells, &fx.ignores)?;
+                let now = FsSnapshot::build(&fx.root, &fx.ignores)?;
                 Ok(crawler.take_changes(now)?.1.testing_dirtied().0)
             };
-            assert_eq!(sync()?, strings(&["root//later", "root//scanned"]));
+            assert_eq!(sync()?, strings(&["later", "scanned"]));
             assert_eq!(sync()?, Vec::<String>::new());
             Ok(())
         }

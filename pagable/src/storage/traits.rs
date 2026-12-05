@@ -574,6 +574,13 @@ pub trait PagableStorage: Send + Sync + 'static {
     /// [`WriteTicket::DURABLE`].
     fn store_data_ticketed(&self, data: PagableData) -> anyhow::Result<(DataKey, WriteTicket)>;
 
+    /// Whether `key` is the key this store gives `data`: a check a reader can make of a row
+    /// it read, against a store changed under it. A store that names data by its content
+    /// compares the hash; one that names data by where it put it compares what its key says
+    /// of the content. It has no default, so that a store wrapping another forwards it: a
+    /// wrapper that took a content-hash default over a location-keyed store refused every row.
+    fn names_data(&self, key: &DataKey, data: &PagableData) -> bool;
+
     /// How far each shard's commits have progressed; see [`CommitFrontier`].
     /// Backends that write through return [`CommitFrontier::everything`].
     fn commit_frontier(&self) -> CommitFrontier;

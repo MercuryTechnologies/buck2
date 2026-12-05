@@ -144,6 +144,10 @@ impl PagableStorage for CacheRetainingStorage {
         self.inner.arc_cache()
     }
 
+    fn names_data(&self, key: &DataKey, data: &PagableData) -> bool {
+        self.inner.names_data(key, data)
+    }
+
     fn fetch_data_blocking(&self, key: &DataKey) -> anyhow::Result<Arc<PagableData>> {
         self.inner.fetch_data_blocking(key)
     }

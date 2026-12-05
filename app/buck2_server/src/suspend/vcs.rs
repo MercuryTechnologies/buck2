@@ -379,8 +379,7 @@ fn conversions(
         let index = scope.spawn(|| check(true));
         (check(false), index.join())
     });
-    let index =
-        index.map_err(|_| buck2_error!(ErrorTag::Tier0, "the attribute check panicked"))?;
+    let index = index.map_err(|_| buck2_error!(ErrorTag::Tier0, "the attribute check panicked"))?;
     let checked = records(&paths)
         .filter_map(|path| project_path("", path))
         .collect();
@@ -520,9 +519,6 @@ mod tests {
     use std::time::SystemTime;
 
     use buck2_common::ignores::ignore_set::IgnoreSet;
-    use buck2_core::cells::CellResolver;
-    use buck2_core::cells::cell_root_path::CellRootPathBuf;
-    use buck2_core::cells::name::CellName;
     use buck2_core::fs::project::ProjectRoot;
     use buck2_data::FileWatcherEventType;
     use buck2_file_watcher::file_watcher::FileWatcher;
@@ -532,9 +528,8 @@ mod tests {
     use buck2_file_watcher::file_watcher::ResumeScan;
     use buck2_file_watcher::file_watcher::VcsDelta;
     use buck2_file_watcher::file_watcher::resume_scan;
+    use buck2_file_watcher::ignores::FileWatcherIgnores;
     use buck2_fs::paths::abs_norm_path::AbsNormPathBuf;
-    use buck2_hash::BuckFixedSortedMap;
-    use dupe::Dupe;
 
     use super::*;
 
@@ -548,8 +543,7 @@ mod tests {
     struct Repo {
         tempdir: tempfile::TempDir,
         root: ProjectRoot,
-        cells: CellResolver,
-        ignores: BuckFixedSortedMap<CellName, IgnoreSet>,
+        ignores: FileWatcherIgnores,
     }
 
     impl Repo {
@@ -561,11 +555,7 @@ mod tests {
             let repo = Self {
                 tempdir,
                 root,
-                cells: CellResolver::testing_with_name_and_path(
-                    CellName::testing_new("root"),
-                    CellRootPathBuf::testing_new(""),
-                ),
-                ignores: BuckFixedSortedMap::default(),
+                ignores: FileWatcherIgnores::new(std::sync::Arc::new(IgnoreSet::testing_empty())),
             };
             repo.git(&["init", "-q", "-b", "main"]);
             repo
@@ -650,7 +640,7 @@ mod tests {
         }
 
         fn crawler(&self) -> FsHashCrawler {
-            FsHashCrawler::new(&self.root, self.cells.dupe(), self.ignores.clone()).unwrap()
+            FsHashCrawler::new(&self.root, self.ignores.clone()).unwrap()
         }
 
         async fn suspend(&self, crawler: &FsHashCrawler) -> FileWatcherImage {
@@ -668,7 +658,6 @@ mod tests {
         ) -> ResumeScan {
             resume_scan(
                 &self.root,
-                &self.cells,
                 &self.ignores,
                 ResumeInput {
                     image,
@@ -701,7 +690,7 @@ mod tests {
     fn events(scan: &ResumeScan) -> Events {
         scan.events
             .iter()
-            .map(|e| (e.cell_path.path().to_string(), e.event))
+            .map(|e| (e.path.to_string(), e.event))
             .collect()
     }
 
@@ -865,10 +854,10 @@ mod tests {
         });
         assert_eq!(events(&scan), Events::new());
         let later: Events = scan
-            .testing_changed_since(&repo.root, &repo.cells, &repo.ignores)
+            .testing_changed_since(&repo.root, &repo.ignores)
             .unwrap()
             .into_iter()
-            .map(|e| (e.cell_path.path().to_string(), e.event))
+            .map(|e| (e.path.to_string(), e.event))
             .collect();
         assert_eq!(later, set(&[("f", M)]));
     }

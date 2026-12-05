@@ -30,6 +30,7 @@ use crate::DiceKeyDyn;
 use crate::DiceProjectionDyn;
 use crate::DiceStorage;
 use crate::EvictionPolicy;
+use crate::EvictionStrategy;
 use crate::PagableStorageBackend;
 use crate::PageOutPolicy;
 use crate::SuspendDrop;
@@ -260,7 +261,7 @@ impl Key for AboveUnwritten {
 async fn open(dir: &TempDir) -> anyhow::Result<(Arc<Dice>, BranchId)> {
     let mut storage = DiceStorage::open(dir.path(), PagableStorageBackend::Sqlite)?;
     storage.set_page_out_policy(PageOutPolicy::OncePerValue);
-    storage.set_eviction_policy(EvictionPolicy::OnIdle);
+    storage.set_eviction_policy(EvictionPolicy::OnIdle(EvictionStrategy::Default));
     let mut builder = Dice::builder();
     builder.set_pagable_storage(storage);
     let dice = builder.build(DetectCycles::Disabled);
@@ -498,7 +499,11 @@ fn damage_every_row(dir: &std::path::Path) -> anyhow::Result<usize> {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if path.is_dir() {
                 stack.push(path);
-            } else if name.starts_with("pagable.") && name.ends_with(".db") {
+            } else if name.starts_with("pagable.")
+                && name.ends_with(".db")
+                // A shard keeps its keys apart, in pagable.N.keys.db, which holds no rows.
+                && !name.ends_with(".keys.db")
+            {
                 let conn = rusqlite::Connection::open(&path)?;
                 let rows: Vec<(i64, Vec<u8>)> = conn
                     .prepare("SELECT rowid, value FROM pagable_data")?
@@ -692,6 +697,14 @@ impl pagable::storage::traits::PagableStorage for CountingStore {
         self.inner.arc_cache()
     }
 
+    fn names_data(
+        &self,
+        key: &pagable::DataKey,
+        data: &pagable::storage::data::PagableData,
+    ) -> bool {
+        self.inner.names_data(key, data)
+    }
+
     fn fetch_data_blocking(
         &self,
         key: &pagable::DataKey,
@@ -758,9 +771,7 @@ async fn a_suspend_reads_no_key_row_its_store_still_buffers() -> anyhow::Result<
     let buffered_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let frontier_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let store = Arc::new(CountingStore {
-        inner: pagable_storage::storage::sqlite::SqliteBackedPagableStorage::try_new(
-            dir.path(),
-        )?,
+        inner: pagable_storage::storage::sqlite::SqliteBackedPagableStorage::try_new(dir.path())?,
         unflushed: Mutex::new(Default::default()),
         buffered_reads: buffered_reads.dupe(),
         frontier_reads: frontier_reads.dupe(),
@@ -768,7 +779,7 @@ async fn a_suspend_reads_no_key_row_its_store_still_buffers() -> anyhow::Result<
     let open_over = |store: Arc<CountingStore>| async move {
         let mut storage = DiceStorage::new(store);
         storage.set_page_out_policy(PageOutPolicy::OncePerValue);
-        storage.set_eviction_policy(EvictionPolicy::OnIdle);
+        storage.set_eviction_policy(EvictionPolicy::OnIdle(EvictionStrategy::Default));
         let mut builder = Dice::builder();
         builder.set_pagable_storage(storage);
         let dice = builder.build(DetectCycles::Disabled);
@@ -810,7 +821,10 @@ async fn a_suspend_reads_no_key_row_its_store_still_buffers() -> anyhow::Result<
     assert_eq!(stats.keys, image.stats.keys);
     inject(&resumed, root, &initial_inputs()).await;
     let computes = Computes::default();
-    let tx = resumed.updater_with_data(root, computes.data()).commit().await;
+    let tx = resumed
+        .updater_with_data(root, computes.data())
+        .commit()
+        .await;
     assert_eq!(*tx.compute(&Node::new(0, NODES)).await?, value);
     assert_eq!(computes.take(), Vec::<String>::new());
     Ok(())

@@ -947,7 +947,9 @@ impl DiceStorage {
                 Ok(None)
             }
             Some(Err(e)) => Err(PageOutError::Failed(e)),
-            Some(Ok(())) => self.write_serialized_row(serializer, finished, cancelled).map(Some),
+            Some(Ok(())) => self
+                .write_serialized_row(serializer, finished, cancelled)
+                .map(Some),
         }
     }
 
@@ -995,15 +997,21 @@ impl DiceStorage {
             Some(Err(e)) => Err(e),
             Some(Ok(())) => {
                 let (data, arcs) = serializer.finish();
-                let (row, _ticket) = self.storage.page_out_item_ticketed(
+                let (row, _ticket, _rows) = self.storage.page_out_item_ticketed(
                     data,
                     arcs,
                     finished,
                     storage_context,
+                    &|| false,
                 )?;
                 Ok(Some(row))
             }
         }
+    }
+
+    /// Whether `row` is the key the store gives `data`; see [`PagableStorage::names_data`].
+    pub(crate) fn names_data(&self, row: &DataKey, data: &PagableData) -> bool {
+        self.storage.names_data(row, data)
     }
 
     /// Writes a key as a row: its type tag and its fields, the projection alone for a
@@ -1124,9 +1132,9 @@ impl DiceStorage {
                 tokio::spawn(async move {
                     let mut out = Vec::with_capacity(reads.len());
                     for (row, base) in reads {
-                        let read = futures::FutureExt::catch_unwind(
-                            std::panic::AssertUnwindSafe(storage.read_key_row(row, base)),
-                        )
+                        let read = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+                            storage.read_key_row(row, base),
+                        ))
                         .await;
                         out.push(read.unwrap_or_else(|_| {
                             Err(anyhow::anyhow!("reading key row {row:?} panicked"))
@@ -1636,7 +1644,7 @@ impl MeteredPagableStorage {
     }
 
     fn verified(&self, key: &DataKey, data: Arc<PagableData>) -> anyhow::Result<Arc<PagableData>> {
-        if self.verify_reads.load(Ordering::Relaxed) && data.compute_key() != *key {
+        if self.verify_reads.load(Ordering::Relaxed) && !self.inner.names_data(key, &data) {
             return Err(anyhow::anyhow!(
                 "row {key:?} does not hold the data its key names: the paging store was \
                  changed while the daemon was suspended"
@@ -1650,6 +1658,10 @@ impl MeteredPagableStorage {
 impl PagableStorage for MeteredPagableStorage {
     fn arc_cache(&self) -> &DeserializedArcCache {
         self.inner.arc_cache()
+    }
+
+    fn names_data(&self, key: &DataKey, data: &PagableData) -> bool {
+        self.inner.names_data(key, data)
     }
 
     fn fetch_data_blocking(&self, key: &DataKey) -> anyhow::Result<Arc<PagableData>> {

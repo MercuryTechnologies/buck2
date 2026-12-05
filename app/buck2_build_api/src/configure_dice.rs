@@ -270,15 +270,6 @@ pub async fn configure_dice_for_buck(
     })?;
     let dice = engine_config.build(data)?;
     let root = dice.new_root().await;
-    if !resuming {
-        initial_commit(&dice, root).await?;
-    }
-
-    Ok((dice, root))
-}
-
-/// What a new root starts with before the first command injects anything.
-pub async fn initial_commit(dice: &Arc<Dice>, root: BranchId) -> buck2_error::Result<()> {
     let mut dice_ctx = dice.updater(root);
     dice_ctx.set_none_cell_resolver()?;
     dice_ctx.set_none_legacy_config_external_data()?;
@@ -286,7 +277,8 @@ pub async fn initial_commit(dice: &Arc<Dice>, root: BranchId) -> buck2_error::Re
     // computes against an uninjected key.
     dice_ctx.set_dice_buck_settings(DiceBuckSettings::default())?;
     dice_ctx.commit().await;
-    Ok(())
+
+    Ok((dice, root))
 }
 
 #[cfg(test)]

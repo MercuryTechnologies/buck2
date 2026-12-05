@@ -67,5 +67,6 @@ pub use crate::slot::Claim;
 pub use crate::slot::Slot;
 pub use crate::slot::Window;
 pub use crate::state::CoreState;
+pub use crate::state::Justification;
 pub use crate::state::Lookup;
 pub use crate::write::WriteOutcome;

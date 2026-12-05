@@ -67,11 +67,6 @@ pub struct SuspendCommand {
     #[clap(flatten)]
     starlark_opts: CommonStarlarkOptions,
 
-    /// Before the daemon exits, wait up to this long for the BES server to acknowledge its
-    /// build events, as `buck2 kill --bes-drain-timeout` does.
-    #[clap(long, value_name = "DURATION", default_value = "0s")]
-    bes_drain_timeout: humantime::Duration,
-
     /// Make the image resumable on another machine, which has none of this one's `buck-out`:
     /// upload every built output the remote cache cannot already serve (outputs of local
     /// actions), hashing each file again first, and have the resumed daemon run every action
@@ -132,7 +127,6 @@ impl StreamingCommand for SuspendCommand {
             &lifecycle_lock,
             "`buck2 suspend` wrote the daemon's state",
             false,
-            self.bes_drain_timeout.into(),
         )
         .await?;
         buck2_client_ctx::println!(
@@ -272,7 +266,12 @@ impl StreamingCommand for ResumeCommand {
                     // SAFETY: getuid cannot fail.
                     uid: unsafe { libc::getuid() },
                 };
-                Ok(bundle::import(&source, cache_dir.as_path(), &here, running)?)
+                Ok(bundle::import(
+                    &source,
+                    cache_dir.as_path(),
+                    &here,
+                    running,
+                )?)
             }
         })
         .await??;

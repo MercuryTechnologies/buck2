@@ -75,6 +75,27 @@ pub enum Lookup<'a, E: Env> {
     },
 }
 
+/// What a lookup rests on, for an environment that records a version to replay it in another
+/// process (dice's `buck2 suspend`): [`Lookup`] gives a valid key's derivation only as an
+/// attribute, and an unknown key's certificate only when its ε is the version's.
+pub enum Justification<'a, E: Env> {
+    /// The assertion in force at the version.
+    Asserted {
+        revision: Revision,
+        data: E::AssertionData,
+    },
+    /// The witnessing certificate of the claim that covers the version.
+    Certified { cert: &'a Arc<Cert<E::Premises>> },
+    /// Nothing is known. `candidate` is the nearest certificate whatever its ε, `epsilon` the
+    /// revision of the key's untracked input at the version and `untracked` the data of that
+    /// input's assertion in force, `None` before the key was first dirtied.
+    Unknown {
+        candidate: Option<&'a Arc<Cert<E::Premises>>>,
+        epsilon: EpsilonToken,
+        untracked: Option<E::AssertionData>,
+    },
+}
+
 impl<'a, E: Env> Lookup<'a, E> {
     pub fn valid_revision(&self) -> Option<Revision> {
         match self {
@@ -173,6 +194,25 @@ impl<E: Env> CoreState<E> {
                 E::assertion(Version::new(owner, entry.seq), entry.data),
             ),
             None => (EpsilonToken::INITIAL, E::EMPTY),
+        }
+    }
+
+    /// What [`Self::lookup`] of `key` at `v` rests on.
+    pub fn justification(&self, key: Key, v: Version) -> Justification<'_, E> {
+        match self.resolve(key, v) {
+            Resolved::Claim { claim, .. } => Justification::Certified { cert: &claim.cert },
+            Resolved::Asserted { entry, .. } => Justification::Asserted {
+                revision: entry.revision,
+                data: entry.data,
+            },
+            Resolved::Unknown { candidate } => {
+                let untracked = self.resolve_untracked(key, v);
+                Justification::Unknown {
+                    candidate,
+                    epsilon: untracked.map_or(EpsilonToken::INITIAL, |(_, entry)| entry.revision),
+                    untracked: untracked.map(|(_, entry)| entry.data),
+                }
+            }
         }
     }
 

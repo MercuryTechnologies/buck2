@@ -2285,6 +2285,7 @@ pub(crate) mod state_machine {
                     },
                     dry_run: false,
                     tracked_only: false,
+                    origin: buck2_data::clean_stale_result::Origin::CleanCommand,
                 },
             )
             .await;

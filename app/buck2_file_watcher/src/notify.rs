@@ -299,7 +299,7 @@ impl NotifyFileWatcher {
                         && e.paths.iter().any(|p| p == path)
                     {
                         let (_, sender) = cookie.take().expect("checked above");
-                        drop(sender.send(()));
+                        let _ = sender.send(());
                     }
                 }
                 let mut guard = data2.lock().unwrap();

@@ -34,12 +34,12 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use allocative::Allocative;
-use buck2_common::init::DaemonStartupConfig;
-use buck2_common::init::HOST_IDENTITY_PROPERTY;
 use buck2_build_api::actions::local_actions::LocalActionList;
 use buck2_build_api::actions::local_actions::LocalActions;
 use buck2_build_api::actions::local_actions::build_keys;
 use buck2_build_api::actions::local_actions::partition_by_store_validity;
+use buck2_common::init::DaemonStartupConfig;
+use buck2_common::init::HOST_IDENTITY_PROPERTY;
 use buck2_common::init::SuspendConfig;
 use buck2_common::legacy_configs::configs::LegacyBuckConfig;
 use buck2_common::legacy_configs::key::BuckconfigKeyRef;
@@ -50,9 +50,9 @@ pub(crate) use buck2_common::suspend_image::IMAGE_DIR;
 use buck2_common::suspend_image::MAGIC;
 use buck2_common::suspend_image::MANIFEST;
 use buck2_common::suspend_image::MANIFEST_CONSUMED;
-use buck2_core::buck2_env;
 use buck2_common::suspend_image::reason;
 use buck2_common::suspend_image::system_fingerprint;
+use buck2_core::buck2_env;
 use buck2_core::fs::project::ProjectRoot;
 use buck2_error::BuckErrorContext;
 use buck2_error::ErrorTag;
@@ -1325,8 +1325,9 @@ fn free_bytes(path: &Path) -> Option<u64> {
 mod tests {
     use buck2_common::init::DaemonStartupConfig;
     use buck2_common::legacy_configs::configs::testing::parse;
-    use buck2_common::settings::DaemonBuckSettings;
     use buck2_core::fs::project::ProjectRootTemp;
+    use buck2_settings::parser::resolve_setting_flags;
+    use buck2_settings::parser::table;
 
     use super::*;
 
@@ -1396,8 +1397,36 @@ mod tests {
         SuspendIdentity::new(config, startup, root, project, isolation).unwrap()
     }
 
+    /// The startup config for `root`. The suspend settings are `[hydration]` settings, read from
+    /// the settings files rather than the buckconfig; the tests write them in the buckconfig's
+    /// `buck2_hydration` section, where the host identity still falls back to, and carry each
+    /// of them but the identity over as a setting.
     fn startup_of(root: &LegacyBuckConfig) -> DaemonStartupConfig {
-        DaemonStartupConfig::new(root, &DaemonBuckSettings::default(), false).unwrap()
+        let mut toml = String::from("[hydration]\n");
+        for (section, values) in root.iter() {
+            if section != "buck2_hydration" {
+                continue;
+            }
+            for (key, value) in values {
+                if key == HOST_IDENTITY_PROPERTY {
+                    continue;
+                }
+                let value = match value {
+                    "true" | "false" => value.to_owned(),
+                    _ => format!(
+                        "[{}]",
+                        value
+                            .split(',')
+                            .map(|v| format!("\"{}\"", v.trim()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                toml.push_str(&format!("{key} = {value}\n"));
+            }
+        }
+        let settings = resolve_setting_flags(vec![table(&toml)]).unwrap();
+        DaemonStartupConfig::new(root, &settings.daemon, false).unwrap()
     }
 
     fn root_of(text: &str) -> LegacyBuckConfig {
@@ -2134,14 +2163,22 @@ mod tests {
         let present = present.to_str().unwrap();
         let missing = dir.path().join("abd-gone");
         let missing = missing.to_str().unwrap();
-        let words = |c: &str| c.split_whitespace().map(ToOwned::to_owned).collect::<Vec<_>>();
+        let words = |c: &str| {
+            c.split_whitespace()
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        };
         assert!(store_path_valid(present, &store, &words("true")));
         assert!(!store_path_valid(present, &store, &words("false")));
         assert!(!store_path_valid(missing, &store, &words("true")));
         // The path is the check's last argument.
         assert!(store_path_valid(present, &store, &words("test -f")));
         assert!(!store_path_valid(present, &store, &words("test -d")));
-        assert!(!store_path_valid(present, &store, &words("/nonexistent/check")));
+        assert!(!store_path_valid(
+            present,
+            &store,
+            &words("/nonexistent/check")
+        ));
     }
 
     /// `store_path_outputs` is an unchecked promise of the rule, so existence alone never keeps
@@ -2170,7 +2207,11 @@ mod tests {
         std::fs::write(&inside, "tool").unwrap();
         let yes = vec!["true".to_owned()];
         assert!(store_path_valid(inside.to_str().unwrap(), &prefixes, &yes));
-        assert!(!store_path_valid(outside.to_str().unwrap(), &prefixes, &yes));
+        assert!(!store_path_valid(
+            outside.to_str().unwrap(),
+            &prefixes,
+            &yes
+        ));
         // Escaping the store through `..` does not count as inside it.
         let escape = format!(
             "{}/../{}/abc-tool",
@@ -2179,11 +2220,7 @@ mod tests {
         );
         assert!(std::fs::symlink_metadata(&escape).is_ok());
         assert!(!store_path_valid(&escape, &prefixes, &yes));
-        assert!(!store_path_valid(
-            inside.to_str().unwrap(),
-            &[],
-            &yes
-        ));
+        assert!(!store_path_valid(inside.to_str().unwrap(), &[], &yes));
     }
 
     #[test]
@@ -2201,7 +2238,10 @@ mod tests {
         assert!(under_store_prefix("/nix/store/abc", &no_slash));
         assert!(!under_store_prefix("/nix/storefoo/abc", &no_slash));
         // A relative prefix is never a store.
-        assert!(!under_store_prefix("/nix/store/abc", &["nix/store".to_owned()]));
+        assert!(!under_store_prefix(
+            "/nix/store/abc",
+            &["nix/store".to_owned()]
+        ));
     }
 
     /// The dirtying a resume applies to locally executed actions: the dirtied key computes

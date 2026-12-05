@@ -228,6 +228,7 @@ pub struct CommandExecutionMetadata {
 
     /// The client's wall-clock time when `time_span` started. `None` when `time_span` is not a
     /// real attempt interval.
+    #[pagable(flatten_serde)]
     pub client_start_time: Option<SystemTime>,
 
     /// How long this command actually took to execute. This can be different from the wall_time if

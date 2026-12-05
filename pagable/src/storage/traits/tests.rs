@@ -240,6 +240,10 @@ impl PagableStorage for CountingStorage {
         self.inner.arc_cache()
     }
 
+    fn names_data(&self, key: &DataKey, data: &PagableData) -> bool {
+        self.inner.names_data(key, data)
+    }
+
     fn commit_frontier(&self) -> CommitFrontier {
         CommitFrontier::everything()
     }

@@ -3835,6 +3835,7 @@ mod tests {
                 materialized_inputs_for_failed: None,
                 materialized_outputs_for_failed_actions: None,
                 origin: RemoteExecutionOrigin::Executed,
+                re_worker: None,
             }),
             outputs: vec![(
                 BuckOutTestPath::new(

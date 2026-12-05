@@ -615,6 +615,7 @@ mod tests {
                     DiceData::new(),
                     None,
                     Some(pressure.subscribe()),
+                    false,
                 )
                 .await?;
             let (second, _, _) = provider
@@ -623,6 +624,7 @@ mod tests {
                     DiceData::new(),
                     None,
                     Some(pressure.subscribe()),
+                    false,
                 )
                 .await?;
             assert_eq!(pressure.receiver_count(), if sharing { 1 } else { 2 });
@@ -716,6 +718,7 @@ mod tests {
                         DiceData::new(),
                         None,
                         Some(pressure.subscribe()),
+                        false,
                     )
                     .await?;
                 let cache = Arc::new(CountingDepFiles::default());
@@ -760,6 +763,7 @@ mod tests {
                     DiceData::new(),
                     None,
                     None,
+                    false,
                 )
                 .await?;
             let cache = Arc::new(CountingDepFiles::default());
@@ -818,7 +822,7 @@ mod tests {
             };
             let provider = TenantDiceProvider::new(false, PathBuf::from("unused"));
             let (manager, _, gate) = provider
-                .create_with_lifetime_guard(configuration, DiceData::new(), None, None)
+                .create_with_lifetime_guard(configuration, DiceData::new(), None, None, false)
                 .await?;
             let cache = Arc::new(CountingDepFiles::default());
             let dep_files: Arc<dyn DepFileCache> = cache.clone();

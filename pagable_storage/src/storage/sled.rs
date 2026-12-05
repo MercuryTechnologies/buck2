@@ -284,6 +284,10 @@ impl PagableStorage for SledBackedPagableStorage {
 
     /// Serialize `PagableData` into the on-disk byte format and insert into sled.
     /// Returns the content-addressable `DataKey`.
+    fn names_data(&self, key: &DataKey, data: &PagableData) -> bool {
+        DataKey::from_content_hash(data.content_hash()) == *key
+    }
+
     fn store_data_ticketed(&self, data: PagableData) -> anyhow::Result<(DataKey, WriteTicket)> {
         let key = DataKey::from_content_hash(data.content_hash());
         let db_key = bytemuck::bytes_of(&key);

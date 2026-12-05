@@ -68,6 +68,10 @@ impl PagableStorage for ProbeStorage {
     fn arc_cache(&self) -> &DeserializedArcCache {
         self.inner.arc_cache()
     }
+
+    fn names_data(&self, key: &DataKey, data: &PagableData) -> bool {
+        self.inner.names_data(key, data)
+    }
     fn commit_frontier(&self) -> CommitFrontier {
         CommitFrontier::everything()
     }

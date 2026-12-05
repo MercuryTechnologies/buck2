@@ -368,11 +368,11 @@ impl SeriesParallelDeps {
             }
             SeriesParallelDeps::Many(many) => DepsImage::Many {
                 edges: many
-                    .deps
+                    .deps()
                     .iter()
                     .map(&mut edge)
                     .collect::<Option<Vec<_>>>()?,
-                spec: many.spec.iter().copied().collect(),
+                spec: many.spec().to_vec(),
                 trailing_deps_start: many.trailing_deps_start,
             },
         })
@@ -392,15 +392,14 @@ impl SeriesParallelDeps {
                 edges,
                 spec,
                 trailing_deps_start,
-            } => SeriesParallelDeps::Many(Box::new(SPDepsMany {
-                deps: edges
-                    .iter()
-                    .map(|e| edge(*e))
-                    .collect::<Option<Vec<_>>>()?
-                    .into(),
-                spec: spec.clone().into(),
-                trailing_deps_start: *trailing_deps_start,
-            })),
+            } => SeriesParallelDeps::Many(
+                SPDepsManyDataBuilder {
+                    trailing_deps_start: *trailing_deps_start,
+                    deps: edges.iter().map(|e| edge(*e)).collect::<Option<Vec<_>>>()?,
+                    spec: spec.clone(),
+                }
+                .into_thin_box(),
+            ),
         })
     }
 }

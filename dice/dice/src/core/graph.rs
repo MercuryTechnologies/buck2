@@ -18,6 +18,7 @@ use dice_core::Cert;
 use dice_core::Change;
 use dice_core::CoreState;
 use dice_core::Env;
+use dice_core::Justification;
 use dice_core::KeyVec;
 use dice_core::Lookup;
 use dupe::Dupe;
@@ -140,6 +141,8 @@ pub(crate) struct RestoredAssert {
     pub(crate) priority: InvalidationSourcePriority,
     pub(crate) injected: bool,
     pub(crate) value: DiceValidValue,
+    /// Size of the row's top-level serialized blob, as `HydratedValue` gives it.
+    pub(crate) serialized_bytes: u64,
     pub(crate) row: DataKey,
 }
 
@@ -898,34 +901,32 @@ impl VersionedGraph {
         if !self.core.is_live(v.branch()) {
             return out;
         }
-        for (key, kv) in &self.values {
-            let (revision, source) = match self.core.lookup(*key, v) {
-                Lookup::Valid {
-                    revision,
-                    source: ValidSource::Asserted { assertion },
-                } => (
-                    revision,
-                    HeadSource::Asserted {
-                        priority: assertion.data,
-                    },
-                ),
-                Lookup::Valid {
-                    revision,
-                    source: ValidSource::Claim { cert, .. },
-                } => (revision, HeadSource::Certified { cert: cert.dupe() }),
-                Lookup::Unknown { candidate, .. } => {
-                    let Some(cert) = self.core.nearest_certificate(*key, v) else {
+        for (key, kv) in self.values.iter() {
+            let (revision, source) = match self.core.justification(key, v) {
+                Justification::Asserted { revision, data } => {
+                    (revision, HeadSource::Asserted { priority: data })
+                }
+                Justification::Certified { cert } => {
+                    (cert.revision, HeadSource::Certified { cert: cert.dupe() })
+                }
+                Justification::Unknown {
+                    candidate,
+                    epsilon,
+                    untracked,
+                } => {
+                    let Some(cert) = candidate else {
                         continue;
                     };
                     // A candidate stamped with another ε than the head's: the key itself was
-                    // dirtied since.
-                    let dirtied = match candidate {
-                        Some(_) => None,
-                        None => match self.core.dirtied_at(*key, v) {
-                            Some(dirtied) => Some(dirtied.data),
-                            // Another branch's certificate under another ε: nothing to replay.
+                    // dirtied since, or the certificate is another branch's under another ε,
+                    // which leaves nothing to replay.
+                    let dirtied = if cert.epsilon == epsilon {
+                        None
+                    } else {
+                        match untracked {
+                            Some(dirtied) => Some(dirtied),
                             None => continue,
-                        },
+                        }
                     };
                     (
                         cert.revision,
@@ -948,7 +949,7 @@ impl VersionedGraph {
                 None => unreachable!("{key:?} resolves to {revision:?} but retains no value"),
             };
             out.push(HeadEntry {
-                key: *key,
+                key,
                 revision,
                 source,
                 value,
@@ -992,7 +993,7 @@ impl VersionedGraph {
                     PagableValue::NonPageable(a.value)
                 } else {
                     let mut entry = PagableValue::PagedOut(a.row);
-                    entry.make_resident(a.value, policy);
+                    entry.make_resident(a.value, a.serialized_bytes, policy);
                     entry
                 };
                 kv.insert(a.revision, entry);
@@ -1025,7 +1026,7 @@ impl VersionedGraph {
                 kv.insert(revision, entry);
             });
             let cert = Arc::new(Cert::new(key, revision, deps, EpsilonToken::INITIAL));
-            let outcome = self.core.write(cert, TrackedInvalidationPaths::clean());
+            let outcome = self.core.write(cert);
             if outcome.installed_anywhere() {
                 installed.push((key, revision));
             } else {

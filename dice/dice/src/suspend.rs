@@ -309,8 +309,7 @@ impl Dice {
         ordered.sort_by_key(|k| k.index);
         // Every key whose row was written or failed to be.
         let mut tried: crate::HashSet<DiceKey> = crate::HashSet::default();
-        let mut checks: Vec<(DiceKey, DataKey, pagable::storage::data::PagableData)> =
-            Vec::new();
+        let mut checks: Vec<(DiceKey, DataKey, pagable::storage::data::PagableData)> = Vec::new();
         for &entry_key in &ordered {
             let mut next = Some(entry_key);
             while let Some(key) = next.take() {
@@ -346,7 +345,7 @@ impl Dice {
                 DiceKeyErased::Projection(p) => Some(p.base()),
             };
             // The row's key names its data, so what is decoded is what a resume reads.
-            if data.compute_key() != row {
+            if !storage.names_data(&row, &data) {
                 continue;
             }
             let back = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -604,10 +603,12 @@ impl Dice {
         let mut pending: Vec<usize> = (0..image.keys.len()).collect();
         while !pending.is_empty() {
             let (ready, rest): (Vec<usize>, Vec<usize>) =
-                pending.into_iter().partition(|&i| match image.keys[i].kind {
-                    ImageKeyKind::Key => true,
-                    ImageKeyKind::Projection { base } => interned[base as usize].is_some(),
-                });
+                pending
+                    .into_iter()
+                    .partition(|&i| match image.keys[i].kind {
+                        ImageKeyKind::Key => true,
+                        ImageKeyKind::Projection { base } => interned[base as usize].is_some(),
+                    });
             let base_of = |i: usize| match image.keys[i].kind {
                 ImageKeyKind::Key => None,
                 ImageKeyKind::Projection { base } => interned[base as usize],
@@ -651,13 +652,14 @@ impl Dice {
         for a in &image.asserted {
             let key = ordinal(a.key)?;
             let row = data_key(a.row)?;
-            let value = storage.hydrate(&erased_keys[a.key as usize], row).await?;
+            let hydrated = storage.hydrate(&erased_keys[a.key as usize], row).await?;
             asserts.push(RestoredAssert {
                 key,
                 revision: revision(a.revision)?,
                 priority: priority_from_u8(a.priority)?,
                 injected: a.injected,
-                value,
+                value: hydrated.value,
+                serialized_bytes: hydrated.serialized_bytes,
                 row,
             });
         }
@@ -667,7 +669,12 @@ impl Dice {
             let key = ordinal(c.key)?;
             let row = data_key(c.row)?;
             let value = if c.resident {
-                MaybeResident::Resident(storage.hydrate(&erased_keys[c.key as usize], row).await?)
+                MaybeResident::Resident(
+                    storage
+                        .hydrate(&erased_keys[c.key as usize], row)
+                        .await?
+                        .value,
+                )
             } else {
                 MaybeResident::PagedOut(row)
             };

@@ -59,6 +59,7 @@ pub enum CommandExecutionKind {
         working_directory: ProjectRelativePathBuf,
         /// How the command's environment was built from buck2's own; `Unspecified` when no rule
         /// applied.
+        #[pagable(flatten_serde)]
         environment_rule: EnvironmentRule,
     },
     /// This action was submitted to a remote executor.
@@ -78,6 +79,7 @@ pub enum CommandExecutionKind {
         origin: RemoteExecutionOrigin,
         /// What the RE worker reported, when RE ran this command for this build rather than
         /// reusing another execution's result.
+        #[pagable(flatten_serde)]
         re_worker: Option<Box<buck2_data::ReWorkerDetails>>,
     },
     /// This action was served by the action cache and not executed.

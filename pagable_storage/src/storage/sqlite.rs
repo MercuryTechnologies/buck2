@@ -292,7 +292,7 @@ fn reader_mmap_bytes() -> u64 {
         match raw.to_str().and_then(|v| v.parse::<u64>().ok()) {
             Some(v) => v,
             None => {
-                tracing::warn!(
+                eprintln!(
                     "ignoring {var}={raw:?}: not a non-negative integer; using default \
                      {DEFAULT_READER_MMAP_BYTES}"
                 );
@@ -1528,6 +1528,13 @@ impl PagableStorage for SqliteBackedPagableStorage {
         &self.arcs
     }
 
+    /// A key holds one byte of its row's content hash, the check byte, so this tells a row
+    /// from another for 255 in 256 changes of its content.
+    fn names_data(&self, key: &DataKey, data: &PagableData) -> bool {
+        RowLocation::of_key(key)
+            .is_some_and(|location| location.check == check_byte_of(data.content_hash()))
+    }
+
     fn fetch_data_blocking(&self, key: &DataKey) -> anyhow::Result<Arc<PagableData>> {
         self.fetch_data_read(key)
     }
@@ -1851,8 +1858,9 @@ mod tests {
         let storage = SqliteBackedPagableStorage::try_new(&dir.path)?;
         for shard in &storage.shards {
             for reader in &shard.inner.conns.readers {
-                let mapped: i64 =
-                    reader.lock().query_row("PRAGMA mmap_size", [], |row| row.get(0))?;
+                let mapped: i64 = reader
+                    .lock()
+                    .query_row("PRAGMA mmap_size", [], |row| row.get(0))?;
                 assert_eq!(mapped as u64, DEFAULT_READER_MMAP_BYTES);
             }
         }
