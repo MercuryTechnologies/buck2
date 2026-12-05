@@ -289,7 +289,7 @@ fn spawn_forkserver_exit_watcher(
         let Some(server) = server.upgrade() else {
             return;
         };
-        if server.stop_accepting_requests.load(Ordering::Relaxed) {
+        if server.daemon_shutdown.has_started() {
             return;
         }
         tracing::error!(
@@ -303,6 +303,7 @@ fn spawn_forkserver_exit_watcher(
                     "the forkserver exited ({err:#}), so this daemon can run no local action or worker"
                 ),
                 callers: Vec::new(),
+                error_tag: None,
             },
             Some(FORKSERVER_EXIT_SHUTDOWN_TIMEOUT),
         );

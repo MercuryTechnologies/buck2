@@ -324,8 +324,8 @@ pub(crate) static RUN_METHODS: MemberTable<AnalysisActions> = {
         #[starlark(default = NoneType, require = named)] remote_execution_dynamic_image: NoneOr<
             StarlarkDict<'v>,
         >,
-        #[starlark(require = named, default = NoneOr::None)] remote_execution_properties: NoneOr<
-            BuckMutInsertionMap<&'v str, &'v str>,
+        #[starlark(require = named, default = NoneType)] remote_execution_properties: NoneOr<
+            StarlarkDict<'v>,
         >,
         #[starlark(require = named, default = NoneType)] timeout_seconds: NoneOr<u32>,
         #[starlark(require = named, default = NoneType)] meta_internal_extra_params: NoneOr<
@@ -659,15 +659,23 @@ pub(crate) static RUN_METHODS: MemberTable<AnalysisActions> = {
             .into_option()
             .filter(|properties| !properties.is_empty())
             .map(|properties| {
-                Box::new(RePlatformFields {
-                    properties: Arc::new(
-                        properties
-                            .into_iter()
-                            .map(|(name, value)| (name.to_owned(), vec![value.to_owned()]))
-                            .collect(),
-                    ),
-                })
-            });
+                let properties = properties
+                    .entries()
+                    .map(|(name, value)| match (name.unpack_str(), value.unpack_str()) {
+                        (Some(name), Some(value)) => {
+                            Ok((name.to_owned(), vec![value.to_owned()]))
+                        }
+                        _ => Err(buck2_error::buck2_error!(
+                            buck2_error::ErrorTag::Input,
+                            "`remote_execution_properties` maps strings to strings, got `{name}: {value}`"
+                        )),
+                    })
+                    .collect::<buck2_error::Result<_>>()?;
+                buck2_error::Ok(Box::new(RePlatformFields {
+                    properties: Arc::new(properties),
+                }))
+            })
+            .transpose()?;
 
         let timeout = match timeout_seconds.into_option() {
             Some(t) => {

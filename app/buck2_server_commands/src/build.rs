@@ -16,9 +16,6 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use buck2_build_api::actions::artifact::get_artifact_fs::GetArtifactFs;
 use buck2_build_api::actions::graph_recorder::with_graph_recording;
-use buck2_build_api::actions::calculation::BuildKey;
-use buck2_build_api::actions::rewind::ActionRewindRequest;
-use buck2_build_api::actions::rewind::HasActionRewindTracker;
 use buck2_build_api::actions::rewind::MAX_REPEATED_ACTION_REWINDS;
 use buck2_build_api::actions::rewind::apply_action_rewind;
 use buck2_build_api::actions::rewind::find_action_rewind_request;
@@ -278,7 +275,7 @@ async fn build(
             let build_future = dice.with_linear_recompute(|ctx| {
                 async move {
                     build_targets(
-                        ctx,
+                        &ctx,
                         resolved_pattern,
                         target_resolution_config,
                         build_providers,

@@ -17,7 +17,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use buck2_data::CommandExecutionDetails;
 use buck2_error::BuckErrorContext;
-use buck2_error::internal_error;
 use buck2_event_observer::action_sub_error_display::ActionSubErrorDisplay;
 use buck2_event_observer::display;
 use buck2_event_observer::display::TargetDisplayOptions;
@@ -2121,7 +2120,7 @@ mod tests {
                 .test_output_mut()
                 .frames
                 .pop()
-                .ok_or_else(|| internal_error!("No frame was emitted"))?,
+                .internal_error("No frame was emitted")?,
             StatefulSuperConsole::Finalized(_) => {
                 panic!("Console was downgraded");
             }

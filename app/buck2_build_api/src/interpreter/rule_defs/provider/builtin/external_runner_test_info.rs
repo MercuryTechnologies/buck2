@@ -29,6 +29,7 @@ use starlark::values::StringValue;
 use starlark::values::Trace;
 use starlark::values::TypeOf;
 use starlark::values::ValueOf;
+use starlark::values::int::IntView;
 use starlark::values::ValueTyped;
 use starlark::values::dict::StarlarkDict;
 use starlark::values::list_or_tuple::StarlarkListOrTuple;
@@ -131,7 +132,7 @@ pub struct ExternalRunnerTestInfo<'v> {
 
     /// How long the test may run, in milliseconds. When set, a test runner uses it in place of its
     /// own default, so one long test can carry its own limit.
-    timeout_ms: ValueOf<'v, Either<NoneType, i32>>,
+    timeout_ms: ValueOf<'v, Either<NoneType, IntView<'v>>>,
 }
 
 /// An `ExternalRunnerTestInfo` kept alive by its owning frozen heap; usable across threads and
@@ -216,10 +217,10 @@ impl<'v> ExternalRunnerTestInfo<'v> {
     }
 
     pub fn timeout_ms(&self) -> Option<u64> {
-        match self.timeout_ms.typed {
-            Either::Left(_) => None,
-            Either::Right(ms) => Some(ms as u64),
-        }
+        self.timeout_ms
+            .into_option()
+            .and_then(|ms| ms.to_value().unpack_i32())
+            .and_then(|ms| u64::try_from(ms).ok())
     }
 
     pub fn supports_test_execution_caching(&self) -> bool {
@@ -439,9 +440,13 @@ pub(super) fn visit_env_artifacts<'v>(
 fn validate_external_runner_test_info<'v>(
     info: &ExternalRunnerTestInfo<'v>,
 ) -> buck2_error::Result<()> {
-    if let Either::Right(ms) = info.timeout_ms.typed {
-        if ms <= 0 {
-            return Err(internal_error!("`timeout_ms` must be positive, got {ms}"));
+    if let Some(ms) = info.timeout_ms.into_option() {
+        let ms = ms.to_value();
+        if !ms.unpack_i32().is_some_and(|ms| ms > 0) {
+            return Err(buck2_error::buck2_error!(
+                buck2_error::ErrorTag::Input,
+                "`timeout_ms` must be a positive integer that fits 32 bits, got {ms}"
+            ));
         }
     }
     check_required_local_resources(
@@ -494,7 +499,7 @@ fn external_runner_test_info_creator(globals: &mut GlobalsBuilder) {
             'v,
             Either<NoneType, bool>,
         >,
-        #[starlark(require = named, default = NoneType)] timeout_ms: ValueOf<'v, Either<NoneType, i32>>,
+        #[starlark(require = named, default = NoneType)] timeout_ms: ValueOf<'v, Either<NoneType, IntView<'v>>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<ValueOf<'v, ExternalRunnerTestInfo<'v>>> {
         let group = exec_group

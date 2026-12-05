@@ -11,7 +11,6 @@
 //! Parses imports for load_file() calls in build files.
 
 use buck2_core::bzl::ImportFormat;
-use buck2_core::bzl::ImportPath;
 use buck2_core::cells::CellAliasResolver;
 use buck2_core::cells::cell_path::CellPath;
 use buck2_core::cells::cell_path_with_allowed_relative_dir::CellPathWithAllowedRelativeDir;

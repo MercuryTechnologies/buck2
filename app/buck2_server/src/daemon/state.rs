@@ -2539,23 +2539,6 @@ impl DaemonState {
                     buffer_size,
                     retry_backoff,
                     retry_attempts,
-                    #[cfg(not(fbcode_build))]
-                    retry_window: Duration::from_secs(
-                        bes_replay
-                            .retry_window_secs
-                            .unwrap_or(remote::DEFAULT_RETRY_WINDOW_SECS),
-                    ),
-                    #[cfg(not(fbcode_build))]
-                    replay_spill_dir: Some(
-                        invocation_paths
-                            .tmp_dir()
-                            .join(ForwardRelativePath::unchecked_new("bes-replay-spill"))
-                            .into_path_buf(),
-                    ),
-                    #[cfg(not(fbcode_build))]
-                    replay_spill_max_bytes: bes_replay
-                        .replay_spill_max_bytes
-                        .unwrap_or(remote::DEFAULT_REPLAY_SPILL_MAX_BYTES),
                     message_batch_size,
                     thrift_timeout: Duration::from_secs(1),
                 },
