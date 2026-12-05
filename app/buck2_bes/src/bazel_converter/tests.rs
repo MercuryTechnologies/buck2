@@ -910,6 +910,83 @@ fn convert_build_with_successful_and_failed_actions(
     events
 }
 
+/// The forwarding helper resumes a stream by converting its spool again from the start and
+/// skipping the sequence numbers the server acknowledged, which is sound only if a fresh
+/// converter given the same events gives the same events back.
+#[test]
+fn a_fresh_converter_given_the_same_events_gives_the_same_events() {
+    let encoded = |events: Vec<bep::BuildEvent>| {
+        events
+            .iter()
+            .map(|event| encode_bep_event(event).value)
+            .collect::<Vec<_>>()
+    };
+    let first = encoded(convert_build_with_successful_and_failed_actions(true));
+    assert!(first.len() > 10, "{}", first.len());
+    assert_eq!(
+        first,
+        encoded(convert_build_with_successful_and_failed_actions(true))
+    );
+}
+
+/// What the helper's spool left out is reported in build metadata where it was left out, and in
+/// `buck2-invocation.json`.
+#[test]
+fn a_spool_gap_is_build_metadata_and_in_the_invocation_log() {
+    let mut converter =
+        BazelEventConverter::new_with_options(std::iter::empty::<(String, String)>(), true);
+    // Before the command's start the metadata waits for it, as other early events do.
+    assert!(converter.note_spool_gap(3, 300).is_empty());
+    let started = converter.convert(
+        1,
+        &trace_event(buck2_data::buck_event::Data::SpanStart(
+            buck2_data::SpanStartEvent {
+                data: Some(buck2_data::CommandStart::default().into()),
+            },
+        )),
+    );
+    let gap_metadata = |events: &[bep::BuildEvent]| {
+        events
+            .iter()
+            .filter_map(|event| match &event.payload {
+                Some(build_event::Payload::BuildMetadata(metadata)) => {
+                    metadata.metadata.get("BES_EVENTS_NOT_SPOOLED").cloned()
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(gap_metadata(&started), vec!["3".to_owned()]);
+    let later = converter.note_spool_gap(5, 500);
+    assert_eq!(gap_metadata(&later), vec!["5".to_owned()]);
+    let record = converter.convert(
+        2,
+        &trace_event(buck2_data::buck_event::Data::Record(
+            buck2_data::RecordEvent {
+                data: Some(buck2_data::record_event::Data::InvocationRecord(
+                    Box::default(),
+                )),
+            },
+        )),
+    );
+    let log = record
+        .iter()
+        .find_map(|event| match &event.payload {
+            Some(build_event::Payload::BuildToolLogs(logs)) => logs
+                .log
+                .iter()
+                .find(|file| file.name == "buck2-invocation.json")
+                .cloned(),
+            _ => None,
+        })
+        .expect("buck2-invocation.json");
+    let json: serde_json::Value = serde_json::from_str(inline_contents(Some(&log))).unwrap();
+    assert_eq!(
+        json["bes_spool"],
+        serde_json::json!({"events_not_spooled": 5, "bytes_not_spooled": 500})
+    );
+}
+
 fn action_payloads(events: &[bep::BuildEvent]) -> Vec<&bep::ActionExecuted> {
     events
         .iter()
