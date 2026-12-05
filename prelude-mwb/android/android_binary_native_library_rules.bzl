@@ -2213,7 +2213,7 @@ def extract_provided_symbols(ctx: AnalysisContext, toolchain: CxxToolchainInfo, 
     return extract_defined_syms(ctx, toolchain, lib, "relinker_extract_provided_symbols")
 
 def create_relinker_version_script(
-    actions: AnalysisActions, relinker_allowlist: list[regex], output: Artifact, provided_symbols: Artifact, needed_symbols: list[Artifact]
+    actions: AnalysisActions, relinker_allowlist: list[BuckRegex], output: Artifact, provided_symbols: Artifact, needed_symbols: list[Artifact]
 ):
     def create_version_script(ctx, artifacts, outputs):
         all_needed_symbols = {}
