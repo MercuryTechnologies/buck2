@@ -2459,7 +2459,6 @@ fn parse_configured_digest_function(value: &str) -> Option<digest_function::Valu
         "BLAKE3" | "BLAKE3-KEYED" => Some(digest_function::Value::Blake3),
         _ => None,
     }
-
 }
 
 fn digest_function_name(value: digest_function::Value) -> &'static str {
@@ -2473,6 +2472,7 @@ fn digest_function_name(value: digest_function::Value) -> &'static str {
         digest_function::Value::Vso => "VSO",
         digest_function::Value::Sha256tree => "SHA256TREE",
         digest_function::Value::Blake3 => "BLAKE3",
+        digest_function::Value::Gitsha1 => "GITSHA1",
         digest_function::Value::Unknown => "UNKNOWN",
     }
 }

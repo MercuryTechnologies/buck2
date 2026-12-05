@@ -300,6 +300,27 @@ impl ContentAddressableStorage for Cas {
             "SpliceBlob is not supported by buck2-casd",
         ))
     }
+
+    type GetChunkMappingStream =
+        Pin<Box<dyn Stream<Item = Result<re::GetChunkMappingResponse, Status>> + Send + 'static>>;
+
+    async fn get_chunk_mapping(
+        &self,
+        _request: Request<re::GetChunkMappingRequest>,
+    ) -> Result<Response<Self::GetChunkMappingStream>, Status> {
+        Err(Status::unimplemented(
+            "GetChunkMapping is not supported by buck2-casd",
+        ))
+    }
+
+    async fn register_chunk_mapping(
+        &self,
+        _request: Request<Streaming<re::RegisterChunkMappingRequest>>,
+    ) -> Result<Response<re::RegisterChunkMappingResponse>, Status> {
+        Err(Status::unimplemented(
+            "RegisterChunkMapping is not supported by buck2-casd",
+        ))
+    }
 }
 
 #[tonic::async_trait]

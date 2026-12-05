@@ -24,7 +24,6 @@ use allocative::Allocative;
 use anyhow::Context;
 use buck2_common::cas_digest::CasDigestConfig;
 #[cfg(not(fbcode_build))]
-use buck2_common::cas_digest::DigestAlgorithm;
 use buck2_common::file_ops::metadata::TrackedFileDigest;
 use buck2_core::buck2_env;
 use buck2_core::execution_types::executor_config::MetaInternalExtraParams;
@@ -68,9 +67,7 @@ use remote_execution::BuckInfo;
 #[cfg(fbcode_build)]
 use remote_execution::ClientBuilderCommonMethods;
 #[cfg(not(fbcode_build))]
-use remote_execution::DigestFunction;
 #[cfg(not(fbcode_build))]
-use remote_execution::DigestFunctions;
 use remote_execution::DownloadRequest;
 use remote_execution::ExecuteRequest;
 use remote_execution::ExecuteWithProgressResponse;
@@ -1313,24 +1310,14 @@ impl RemoteExecutionClientImpl {
             #[cfg(not(fbcode_build))]
             let client =
                 {
-                    let digest_functions = re_config.digest_algorithms.iter().filter_map(
-                        |algorithm| match algorithm {
-                            DigestAlgorithm::Sha1 => Some(DigestFunction::Sha1),
-                            DigestAlgorithm::Sha256 => Some(DigestFunction::Sha256),
-                            DigestAlgorithm::Blake3 => Some(DigestFunction::Blake3),
-                            // Not functions of the Remote Execution API.
-                            DigestAlgorithm::Blake3Keyed | DigestAlgorithm::Blake3KeyedTest => None,
-                        },
-                    );
                     with_error_handler(
                         op_name,
                         "<none>",
                         connect_within(
                             static_metadata.0.connect_timeout(),
-                            REClientBuilder::build_and_connect(
-                                &static_metadata.0,
-                                DigestFunctions::new(digest_functions),
-                            ),
+                            // Lab's client reads `[buck2_re_client] digest_algorithms` itself, and
+                            // checks them against the server's capabilities when it connects.
+                            REClientBuilder::build_and_connect(&static_metadata.0),
                         )
                         .await,
                     )?
@@ -2679,6 +2666,8 @@ fn validate_digest_expirations(
 
 #[cfg(test)]
 mod tests {
+    use buck2_common::cas_digest::DigestAlgorithm;
+
     use super::*;
 
     #[tokio::test]
