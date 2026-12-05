@@ -8,66 +8,34 @@
  * above-listed licenses.
  */
 
-//! What a drain of the BES client's streams reports.
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DrainScope {
-    /// The streams of commands that ended. A running command's stream is sent what it holds
-    /// and stays open.
-    FinishedCommands,
-    /// Every stream, a running command's marked interrupted, and no stream opens afterwards:
-    /// the daemon is shutting down.
-    Shutdown,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StreamDrainOutcome {
-    Acked,
-    /// The deadline passed with `events` events not yet acknowledged, which the sink still
-    /// holds and goes on delivering.
-    Pending {
-        events: u64,
-    },
-    Failed {
-        events: u64,
-        error: String,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StreamDrain {
-    pub invocation_id: String,
-    pub outcome: StreamDrainOutcome,
-}
+//! What a stream's publication reports when it ends or is given up on.
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DrainReport {
-    pub streams: Vec<StreamDrain>,
+    /// The server acknowledged every event of the stream, its finish included.
+    pub complete: bool,
+    /// The stream's events so far: its highest sequence number.
+    pub events: u64,
+    /// The highest sequence number the server acknowledged.
+    pub acked: u64,
+    /// The spool offset just past the last message whose events the server acknowledged.
+    pub acked_spool_offset: u64,
+    pub attempts: u64,
+    pub transport_opens: u64,
+    /// The spool's events the stream carries, after the filter, on its furthest pass.
+    pub events_offered: u64,
+    /// Events of another invocation than the stream's, which it does not carry.
+    pub other_invocation_events: u64,
+    /// The last failure, if any.
+    pub error: Option<String>,
 }
 
 impl DrainReport {
     pub fn is_complete(&self) -> bool {
-        self.streams
-            .iter()
-            .all(|stream| stream.outcome == StreamDrainOutcome::Acked)
+        self.complete
     }
 
     pub fn unacked_events(&self) -> u64 {
-        self.streams
-            .iter()
-            .map(|stream| match &stream.outcome {
-                StreamDrainOutcome::Acked => 0,
-                StreamDrainOutcome::Pending { events } => *events,
-                StreamDrainOutcome::Failed { events, .. } => *events,
-            })
-            .sum()
-    }
-
-    pub fn unacked_invocations(&self) -> Vec<&str> {
-        self.streams
-            .iter()
-            .filter(|stream| stream.outcome != StreamDrainOutcome::Acked)
-            .map(|stream| stream.invocation_id.as_str())
-            .collect()
+        self.events.saturating_sub(self.acked)
     }
 }

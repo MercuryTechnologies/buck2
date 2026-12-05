@@ -13,10 +13,13 @@
 //!
 //! The daemon starts it for each command whose client metadata names one of the
 //! `event_forwarding.trigger_client_metadata` keys, and writes it the command's event log on
-//! standard input (see `buck2_event_forwarding`). It reads the header, offers each event the
-//! in-daemon sink would have sent to the BES client, and once the input closes waits for the
-//! server to acknowledge the stream, then exits. The daemon kills a helper 300 seconds after
-//! the input closes, so the wait is bounded below that.
+//! standard input (see `buck2_event_forwarding`). It reads the header, appends every message
+//! it reads to the command's spool (`buck2_bes::spool`), and a sender streams the spool's events
+//! to the server as they arrive (`buck2_bes::bes_client`). Reading never waits on the server, so
+//! the daemon is never held up and nothing is dropped short of the spool's disk cap,
+//! `[bes] spool_max_bytes`. Once the input closes the helper waits for the server to
+//! acknowledge the stream, then exits. The daemon kills a helper 300 seconds after the input
+//! closes, so the wait is bounded below that.
 //!
 //! The settings are the project's `[bes]` buckconfig, read with buck2's own loader in the
 //! project root the daemon starts the helper in, with the command's `-c` and `--config-file`
@@ -34,9 +37,11 @@
 //!
 //! - `BUCK2_BES_FORWARDER_LOG_DIR`: where the helper writes one summary (`<trace id>.json`) and
 //!   one log (`<trace id>.log`) per command, by default `buck-out/v2/log/bes-forwarder`. The
-//!   daemon discards the helper's standard error, so the log holds what it would have said.
-//! - `BUCK2_BES_FORWARDER_TEE`: when set, the helper also saves its input there as
-//!   `<trace id>.pb.zst`, a log `buck2 log` commands read.
+//!   daemon discards the helper's standard error, so the log holds what it would have said. The
+//!   spool is written there too, as `<trace id>.spool.pb`, and removed when the helper exits.
+//! - `BUCK2_BES_FORWARDER_TEE`: when set, the spool is written there instead, as
+//!   `<trace id>.pb`, and kept: a log `buck2 log` commands read. It is written even when the
+//!   stream is off.
 //!
 //! A client metadata entry whose key starts with `bes_meta_` becomes build metadata on the
 //! stream, under the rest of the key in upper case: `--client-metadata bes_meta_role=CI` sends
@@ -46,31 +51,26 @@
 use std::fs;
 use std::io;
 use std::io::Read;
-use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::time::Duration;
 use std::time::Instant;
 
 use buck2_bes::bes_client::BesClient;
-use buck2_bes::bes_client::Message;
+use buck2_bes::bes_client::ends_the_command;
 use buck2_bes::config::EnvOverrides;
 use buck2_bes::config::Resolved;
 use buck2_bes::config::config_args_from_argv;
 use buck2_bes::config::load_root_config;
 use buck2_bes::config::project_root;
 use buck2_bes::config::resolve;
-use buck2_bes::drain::DrainScope;
-use buck2_bes::filter::should_send_event_data;
+use buck2_bes::spool::DEFAULT_SPOOL_MAX_BYTES;
+use buck2_bes::spool::SpoolWriter;
 use buck2_cli_proto::command_progress::Progress;
-use buck2_wrapper_common::invocation_id::TraceId;
 use prost::Message as _;
 
 /// Below the 300 seconds after which the daemon kills a helper whose input closed.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(240);
-
-const CATEGORY: &str = "buck2_events";
 
 struct Paths {
     log_dir: PathBuf,
@@ -131,6 +131,18 @@ struct Summary {
     result: Option<String>,
     bes: String,
     results_url: Option<String>,
+    spool: Option<String>,
+    spool_max_bytes: u64,
+    spooled_messages: u64,
+    spooled_bytes: u64,
+    /// Messages, and their bytes, the spool left out once it reached `spool_max_bytes`.
+    not_spooled_messages: u64,
+    not_spooled_bytes: u64,
+    bes_events: u64,
+    bes_events_acked: u64,
+    acked_spool_offset: u64,
+    attempts: u64,
+    other_invocation_events: u64,
     drain_complete: Option<bool>,
     unacked_events: Option<u64>,
     elapsed_ms: u128,
@@ -151,6 +163,17 @@ impl Summary {
             "result": self.result,
             "bes": self.bes,
             "results_url": self.results_url,
+            "spool": self.spool,
+            "spool_max_bytes": self.spool_max_bytes,
+            "spooled_messages": self.spooled_messages,
+            "spooled_bytes": self.spooled_bytes,
+            "not_spooled_messages": self.not_spooled_messages,
+            "not_spooled_bytes": self.not_spooled_bytes,
+            "bes_events": self.bes_events,
+            "bes_events_acked": self.bes_events_acked,
+            "acked_spool_offset": self.acked_spool_offset,
+            "attempts": self.attempts,
+            "other_invocation_events": self.other_invocation_events,
             "drain_complete": self.drain_complete,
             "unacked_events": self.unacked_events,
             "elapsed_ms": self.elapsed_ms,
@@ -180,7 +203,8 @@ fn result_kind(result: &buck2_cli_proto::CommandResult) -> String {
     }
 }
 
-/// Without a client, `summary.bes` holds the one line that says why.
+/// Without a client, `summary.bes` holds the one line that says why. With one, `summary`'s
+/// `spool_max_bytes` is the command's.
 fn client_for(
     summary: &mut Summary,
     header: &buck2_data::Invocation,
@@ -243,6 +267,7 @@ fn client_for(
                 .map(|k| (k.to_ascii_uppercase(), v.clone()))
         }));
     summary.bes = bes.bes_backend.clone().unwrap_or_default();
+    summary.spool_max_bytes = bes.spool_max_bytes;
     summary.results_url = results_url.map(|url| format!("{url}{}", summary.trace_id));
     // SAFETY: called once, before any thread of this process but the runtime's starts.
     let fb = unsafe { fbinit::perform_init() };
@@ -259,10 +284,11 @@ fn run(summary: &mut Summary, paths: &Paths) -> Result<(), String> {
     let stdin = io::stdin().lock();
     let mut decoder = zstd::stream::read::Decoder::new(stdin).map_err(|e| e.to_string())?;
 
-    let header = read_delimited(&mut decoder)
+    let header_bytes = read_delimited(&mut decoder)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "the input ended before its header".to_owned())?;
-    let header = buck2_data::Invocation::decode(header.as_slice()).map_err(|e| e.to_string())?;
+    let header =
+        buck2_data::Invocation::decode(header_bytes.as_slice()).map_err(|e| e.to_string())?;
     summary.trace_id = header.trace_id.clone().unwrap_or_default();
     summary.command_line = header.command_line_args.clone();
     summary.client_metadata = header
@@ -271,21 +297,14 @@ fn run(summary: &mut Summary, paths: &Paths) -> Result<(), String> {
         .map(|m| (m.key.clone(), m.value.clone()))
         .collect();
 
-    // One zstd frame, as the daemon writes it: the header, then each message as it is read.
-    let mut tee = paths.tee_dir.as_ref().and_then(|dir| {
-        fs::create_dir_all(dir).ok()?;
-        let path = dir.join(format!("{}.pb.zst", sanitize(&summary.trace_id)));
-        let mut enc = zstd::stream::write::Encoder::new(fs::File::create(path).ok()?, 0).ok()?;
-        enc.write_all(&header.encode_length_delimited_to_vec())
-            .ok()?;
-        Some(enc)
-    });
-
-    let rt = tokio::runtime::Builder::new_current_thread()
+    // The sender's tasks run on the runtime's threads while this one reads the input.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let client = client_for(summary, &header, &rt);
+    summary.spool_max_bytes = DEFAULT_SPOOL_MAX_BYTES;
+    let mut client = client_for(summary, &header, &rt);
     if client.is_none() {
         let line = summary.bes.clone();
         summary.say(line);
@@ -293,6 +312,38 @@ fn run(summary: &mut Summary, paths: &Paths) -> Result<(), String> {
         summary.say(format!("streaming to {}; results at {url}", summary.bes));
     }
 
+    let name = sanitize(&summary.trace_id);
+    let keep_spool = paths.tee_dir.is_some();
+    let spool_path = match &paths.tee_dir {
+        Some(dir) => Some(dir.join(format!("{name}.pb"))),
+        None if client.is_some() => Some(paths.log_dir.join(format!("{name}.spool.pb"))),
+        None => None,
+    };
+    let mut spool = None;
+    if let Some(path) = spool_path {
+        match SpoolWriter::create(&path, &header_bytes, summary.spool_max_bytes) {
+            Ok(created) => spool = Some(created),
+            Err(e) => {
+                let line = format!("BES off: creating the spool {}: {e}", path.display());
+                if client.take().is_some() {
+                    summary.bes = line.clone();
+                }
+                summary.say(line);
+            }
+        }
+    }
+    summary.spool = spool
+        .as_ref()
+        .map(|(writer, _)| writer.path().display().to_string());
+    let publication = match (&client, &spool) {
+        (Some(client), Some((_, source))) => {
+            let _entered = rt.enter();
+            Some(client.publish(source.clone(), &summary.trace_id))
+        }
+        _ => None,
+    };
+
+    let mut write_error_said = false;
     loop {
         let msg = match read_delimited(&mut decoder) {
             Ok(Some(m)) => m,
@@ -302,59 +353,71 @@ fn run(summary: &mut Summary, paths: &Paths) -> Result<(), String> {
                 break;
             }
         };
-        if let Some(enc) = &mut tee {
-            let mut framed = Vec::new();
-            prost::encoding::encode_varint(msg.len() as u64, &mut framed);
-            framed.extend_from_slice(&msg);
-            if enc.write_all(&framed).is_err() {
-                tee = None;
+        let ends = match buck2_cli_proto::CommandProgress::decode(msg.as_slice()) {
+            Ok(progress) => {
+                match &progress.progress {
+                    Some(Progress::Event(_)) => summary.events += 1,
+                    Some(Progress::Result(result)) => summary.result = Some(result_kind(result)),
+                    Some(Progress::PartialResult(_)) | None => {}
+                }
+                ends_the_command(&progress)
             }
-        }
-        let progress = match buck2_cli_proto::CommandProgress::decode(msg.as_slice()) {
-            Ok(p) => p,
             Err(e) => {
                 summary.error = Some(format!("decoding a message: {e}"));
-                continue;
+                false
             }
         };
-        match progress.progress {
-            Some(Progress::Event(event)) => {
-                summary.events += 1;
-                let Some(data) = event.data.as_ref() else {
-                    continue;
-                };
-                if !should_send_event_data(data, true, false) {
-                    continue;
-                }
-                if let Some(client) = &client {
-                    let key = TraceId::from_str(&event.trace_id)
-                        .map(|t| t.hash())
-                        .unwrap_or_default();
-                    client.offer(Message {
-                        category: CATEGORY.to_owned(),
-                        message: event.encode_to_vec(),
-                        message_key: Some(key),
-                    });
-                    summary.events_offered += 1;
-                }
+        if let Some((writer, _)) = &mut spool {
+            writer.append(&msg, ends);
+            if !write_error_said && let Some(e) = writer.error() {
+                write_error_said = true;
+                let line = e.to_owned();
+                summary.say(line);
             }
-            Some(Progress::Result(result)) => summary.result = Some(result_kind(&result)),
-            Some(Progress::PartialResult(_)) | None => {}
         }
     }
 
-    if let Some(enc) = tee {
-        enc.finish().ok();
+    let source = spool.map(|(writer, source)| {
+        writer.close();
+        source
+    });
+    if let Some(source) = &source {
+        let (bytes, messages) = source.spooled();
+        summary.spooled_bytes = bytes;
+        summary.spooled_messages = messages;
+        let gap = source.not_spooled();
+        summary.not_spooled_messages = gap.messages;
+        summary.not_spooled_bytes = gap.bytes;
+        if !gap.is_empty() {
+            summary.say(format!(
+                "the spool reached `bes.spool_max_bytes` ({} bytes) and left out {} messages, {} bytes; the invocation's build metadata BES_EVENTS_NOT_SPOOLED says so",
+                summary.spool_max_bytes, gap.messages, gap.bytes
+            ));
+        }
     }
 
-    if let Some(client) = client {
-        match rt.block_on(client.drain(DrainScope::Shutdown, DRAIN_TIMEOUT)) {
-            Ok(report) => {
-                summary.drain_complete = Some(report.is_complete());
-                summary.unacked_events = Some(report.unacked_events());
+    if let Some(publication) = publication {
+        let report = rt.block_on(publication.finish(DRAIN_TIMEOUT));
+        summary.events_offered = report.events_offered;
+        summary.bes_events = report.events;
+        summary.bes_events_acked = report.acked;
+        summary.acked_spool_offset = report.acked_spool_offset;
+        summary.attempts = report.attempts;
+        summary.other_invocation_events = report.other_invocation_events;
+        summary.drain_complete = Some(report.is_complete());
+        summary.unacked_events = Some(report.unacked_events());
+        if let Some(error) = report.error {
+            if !report.complete {
+                summary.error = Some(format!("streaming: {error}"));
             }
-            Err(e) => summary.error = Some(format!("draining: {e:#}")),
+            summary.say(error);
         }
+    }
+    rt.shutdown_timeout(Duration::from_secs(1));
+    if let Some(source) = source
+        && !keep_spool
+    {
+        drop(fs::remove_file(source.path()));
     }
     Ok(())
 }
