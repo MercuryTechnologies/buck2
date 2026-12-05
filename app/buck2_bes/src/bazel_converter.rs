@@ -4489,7 +4489,7 @@ fn default_configuration_event() -> bep::BuildEvent {
             mnemonic: DEFAULT_CONFIGURATION_ID.to_owned(),
             platform_name: String::new(),
             cpu: env::consts::ARCH.to_owned(),
-            make_variable: IntentionallyStdHashMap::new(),
+            make_variable: Default::default(),
             is_tool: false,
         })),
         last_message: false,

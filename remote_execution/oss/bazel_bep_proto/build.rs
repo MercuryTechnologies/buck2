@@ -23,5 +23,10 @@ fn main() -> io::Result<()> {
     ];
 
     let builder = buck2_protoc_dev::configure();
-    unsafe { builder.setup_protoc() }.compile(proto_files, &["."])
+    // A map field encodes in its map's iteration order. The BES forwarder resumes a stream by
+    // converting it again and relies on equal events encoding to equal bytes, which a hash
+    // map's per-instance order breaks once a map holds two entries.
+    unsafe { builder.setup_protoc() }
+        .btree_map(".")
+        .compile(proto_files, &["."])
 }
