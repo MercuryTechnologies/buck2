@@ -96,6 +96,7 @@ mod tests {
             project_root: &project_root,
             client_metadata: &[],
             event_forwarding_settings: &EventForwarding::default(),
+            bes_forwarder: None,
             start_time: start_time(),
         })
     }

@@ -47,6 +47,7 @@ use buck2_common::io::trace::TracingIoProvider;
 use buck2_common::legacy_configs::cells::BuckConfigBasedCells;
 use buck2_common::legacy_configs::configs::LegacyBuckConfig;
 use buck2_common::legacy_configs::key::BuckconfigKeyRef;
+use buck2_fs::paths::abs_path::AbsPathBuf;
 use buck2_common::legacy_configs::parse_buckconfig_metadata;
 use buck2_common::manifold::SharedManifoldClient;
 use buck2_common::sqlite::sqlite_db::SqliteDb;
@@ -2037,6 +2038,11 @@ pub struct DaemonStateData {
     /// Counters of the TTL refresher that walks the file digest interner. The refresher itself
     /// is a task on the daemon's runtime and lives as long as it does.
     pub(crate) standalone_ttl_refresh: Arc<StandaloneTtlRefreshCounters>,
+
+    /// The Build Event Service forwarder the daemon starts for every command while its
+    /// `event_forwarding` settings are off: the `buck2-bes-forwarder` beside this binary, when the
+    /// project's root buckconfig names a Build Event Service.
+    pub(crate) bes_forwarder: Option<AbsPathBuf>,
 }
 
 // SAFETY: `_assert_send_sync` requires every field to be `Send + Sync`. Spelled out
@@ -2062,6 +2068,7 @@ fn _assert_send_sync(
         named_semaphores_for_run_actions,
         package_visibility_default_intersection,
         standalone_ttl_refresh,
+        bes_forwarder,
     }: &DaemonStateData,
 ) {
     fn assert<T: Send + Sync>(_: &T) {}
@@ -2081,6 +2088,7 @@ fn _assert_send_sync(
     assert(named_semaphores_for_run_actions);
     assert(package_visibility_default_intersection);
     assert(standalone_ttl_refresh);
+    assert(bes_forwarder);
 }
 
 impl DaemonStateData {
@@ -2520,6 +2528,8 @@ impl DaemonState {
                 .parse_single_cell(cells.root_cell(), &fs)
                 .await?;
 
+            let bes_forwarder = bes_forwarder_for(root_config);
+
             let buffer_size = root_config
                 .parse(BuckconfigKeyRef {
                     section: "buck2",
@@ -2701,6 +2711,7 @@ impl DaemonState {
                 named_semaphores_for_run_actions: Arc::new(NamedSemaphores::new()),
                 package_visibility_default_intersection,
                 standalone_ttl_refresh,
+                bes_forwarder,
             });
             let _ignored = daemon_state_data.set(Arc::downgrade(&data));
             Ok(data)
@@ -3002,6 +3013,41 @@ async fn http_client_from_startup_config(
     }
 
     Ok(builder)
+}
+
+
+/// The forwarder the old in-daemon Build Event Service sink became: `[bes] backend` or
+/// `[bes] connection` in the root buckconfig turns it on, as they turned the sink on, and the
+/// release ships `buck2-bes-forwarder` beside `buck2` as it ships `buck2-casd`. The forwarder
+/// reads the rest of `[bes]` from the project itself (`buck2_bes::config`).
+fn bes_forwarder_for(root_config: &LegacyBuckConfig) -> Option<AbsPathBuf> {
+    let configured = |property| {
+        root_config
+            .get(BuckconfigKeyRef {
+                section: "bes",
+                property,
+            })
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if !configured("backend") && !configured("connection") {
+        return None;
+    }
+    let name = if cfg!(windows) {
+        "buck2-bes-forwarder.exe"
+    } else {
+        "buck2-bes-forwarder"
+    };
+    let helper = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(name)))
+        .filter(|helper| helper.is_file())
+        .and_then(|helper| AbsPathBuf::new(helper).ok());
+    if helper.is_none() {
+        tracing::warn!(
+            "[bes] names a Build Event Service, but there is no `{name}` beside this buck2, so no command's events are sent to it"
+        );
+    }
+    helper
 }
 
 #[cfg(test)]
