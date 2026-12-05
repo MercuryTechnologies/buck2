@@ -31,9 +31,6 @@ use flate2::read::GzDecoder;
 
 use super::*;
 
-// BuildBuddy's key for who may read an invocation (https://www.buildbuddy.io/docs/guide-metadata/).
-const BUILDBUDDY_VISIBILITY_KEY: &str = "VISIBILITY";
-
 fn trace_event(data: buck2_data::buck_event::Data) -> buck2_data::BuckEvent {
     buck2_data::BuckEvent {
         timestamp: Some(Timestamp {
@@ -312,8 +309,9 @@ fn command_start_emits_started_and_metadata() {
             .metadata
             .get(BUILDBUDDY_VISIBILITY_KEY)
             .map(String::as_str),
-        None,
-        "VISIBILITY is the user's to set, as with Bazel's --build_metadata"
+        Some(BUILDBUDDY_PUBLIC_VISIBILITY),
+        "PUBLIC unless the command or `[bes] build_metadata` names a visibility, as the lab \
+         line's sink sent"
     );
     assert_eq!(
         build_metadata.metadata.get("USER").map(String::as_str),
@@ -1998,8 +1996,9 @@ fn invocation_record_emits_command_context_without_command_start() {
             .metadata
             .get(BUILDBUDDY_VISIBILITY_KEY)
             .map(String::as_str),
-        None,
-        "VISIBILITY is the user's to set, as with Bazel's --build_metadata"
+        Some(BUILDBUDDY_PUBLIC_VISIBILITY),
+        "PUBLIC unless the command or `[bes] build_metadata` names a visibility, as the lab \
+         line's sink sent"
     );
 }
 

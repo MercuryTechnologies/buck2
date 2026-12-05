@@ -67,6 +67,11 @@ const RE_CLIENT_OPTION_VALUE: &str = "buck2_re_client";
 const RE_CLIENT_OPTION_SOURCE: &str = "buckconfig [buck2_re_client]";
 const STRUCT_TYPE_URL: &str = "type.googleapis.com/google.protobuf.Struct";
 const COMMAND_PROFILE_NAME: &str = "command.profile.gz";
+// BuildBuddy shows an invocation without VISIBILITY only to members of the organization that
+// owns the API key that sent it; with PUBLIC, to anyone with the link. The lab line's sink sent
+// PUBLIC unless the command's or `[bes] build_metadata` named a visibility.
+const BUILDBUDDY_VISIBILITY_KEY: &str = "VISIBILITY";
+const BUILDBUDDY_PUBLIC_VISIBILITY: &str = "PUBLIC";
 const MAX_PROFILE_SPANS: usize = 50_000;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1833,7 +1838,9 @@ impl BazelEventConverter {
                 self.emit_invocation_command_context(event, record, events);
                 self.emit_pending_pattern_expanded(&[], events, true);
                 self.emit_completed_updates_for_actions(events);
-                events.push(self.build_metadata_event(&build_metadata_from_invocation(record)));
+                let mut metadata = build_metadata_from_invocation(record);
+                default_visibility(&mut metadata, &self.build_metadata);
+                events.push(self.build_metadata_event(&metadata));
                 self.push_convenience_symlinks_identified(&[], events);
                 self.push_all_held_test_events(events);
                 self.push_finished(finished_event_from_invocation_record(event, record), events);
@@ -4564,7 +4571,21 @@ fn build_metadata_from_command(
     if env::var("CI").is_ok_and(|ci| !ci.is_empty()) {
         metadata.entry("ROLE".to_owned()).or_insert("CI".to_owned());
     }
+    default_visibility(&mut metadata, defaults);
     metadata
+}
+
+/// Sends [`BUILDBUDDY_PUBLIC_VISIBILITY`] when neither `metadata` nor the configured `defaults`
+/// name a visibility.
+fn default_visibility(
+    metadata: &mut BTreeMap<String, String>,
+    defaults: &BTreeMap<String, String>,
+) {
+    if !defaults.contains_key(BUILDBUDDY_VISIBILITY_KEY) {
+        metadata
+            .entry(BUILDBUDDY_VISIBILITY_KEY.to_owned())
+            .or_insert_with(|| BUILDBUDDY_PUBLIC_VISIBILITY.to_owned());
+    }
 }
 
 fn build_metadata_from_invocation(
