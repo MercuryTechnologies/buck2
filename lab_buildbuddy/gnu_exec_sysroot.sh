@@ -22,7 +22,7 @@ gcc=$4
 libgcc=$5
 zlib=$6
 triple=x86_64-unknown-linux-gnu
-gcc_version=14.3.0
+gcc_version=16.2.0
 
 # Every exec-side program this sysroot links runs under the image's loader,
 # so link-time glibc must be the loader's glibc. The image digest is part of
