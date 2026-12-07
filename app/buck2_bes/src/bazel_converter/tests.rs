@@ -31,6 +31,54 @@ use flate2::read::GzDecoder;
 
 use super::*;
 
+/// The user a fixture's machine user reports as: under CI, as when these tests run in
+/// GitHub Actions, the actor comes first.
+fn fixture_user(machine_user: &str) -> String {
+    CI_ACTOR_VARS
+        .into_iter()
+        .find_map(|key| env::var(key).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| machine_user.to_owned())
+}
+
+#[test]
+fn reported_user_prefers_explicit_user_then_ci_actor_then_machine_user() {
+    let metadata = |pairs: &[(&str, &str)]| -> IntentionallyStdHashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    };
+    let machine = metadata(&[("username", "gha-runner")]);
+
+    assert_eq!(
+        reported_user_with(Some(&machine), env(&[("GITHUB_ACTOR", "octocat")])),
+        Some("octocat".to_owned())
+    );
+    assert_eq!(
+        reported_user_with(
+            Some(&metadata(&[("USER", "alice"), ("username", "gha-runner")])),
+            env(&[("GITHUB_ACTOR", "octocat")])
+        ),
+        Some("alice".to_owned())
+    );
+    assert_eq!(
+        reported_user_with(Some(&machine), env(&[("GITHUB_ACTOR", ""), ("USER", "x")])),
+        Some("gha-runner".to_owned())
+    );
+    assert_eq!(
+        reported_user_with(None, env(&[("USER", "bob")])),
+        Some("bob".to_owned())
+    );
+}
+
 // BuildBuddy's key for who may read an invocation (https://www.buildbuddy.io/docs/guide-metadata/).
 const BUILDBUDDY_VISIBILITY_KEY: &str = "VISIBILITY";
 
@@ -220,7 +268,7 @@ fn command_start_emits_started_and_metadata() {
     assert_eq!(started.start_time_millis, 1_000);
     assert_eq!(started.server_pid, i64::from(std::process::id()));
     assert_eq!(started.host, "workstation");
-    assert_eq!(started.user, "alice");
+    assert_eq!(started.user, fixture_user("alice"));
     assert!(
         events[0]
             .children
@@ -317,7 +365,7 @@ fn command_start_emits_started_and_metadata() {
     );
     assert_eq!(
         build_metadata.metadata.get("USER").map(String::as_str),
-        Some("alice")
+        Some(fixture_user("alice").as_str())
     );
     assert_eq!(
         build_metadata.metadata.get("HOST").map(String::as_str),
@@ -1881,7 +1929,10 @@ fn invocation_record_emits_command_context_without_command_start() {
             .find(|item| item.key == key)
             .map(|item| item.value.as_str())
     };
-    assert_eq!(workspace_item("BUILD_USER"), Some("alice"));
+    assert_eq!(
+        workspace_item("BUILD_USER"),
+        Some(fixture_user("alice").as_str())
+    );
     assert_eq!(workspace_item("BUILD_HOST"), Some("workstation"));
     assert_eq!(workspace_item("BUILD_TIMESTAMP"), Some("2"));
     assert_eq!(
@@ -1900,7 +1951,7 @@ fn invocation_record_emits_command_context_without_command_start() {
         .expect("build metadata");
     assert_eq!(
         build_metadata.metadata.get("USER").map(String::as_str),
-        Some("alice")
+        Some(fixture_user("alice").as_str())
     );
     assert_eq!(
         build_metadata
@@ -1982,7 +2033,7 @@ fn invocation_record_first_event_populates_started_context_and_pattern() {
     assert_eq!(started.1.working_directory, "/repo/subdir");
     assert_eq!(started.1.workspace_directory, "/repo");
     assert_eq!(started.1.host, "workstation");
-    assert_eq!(started.1.user, "alice");
+    assert_eq!(started.1.user, fixture_user("alice"));
     assert!(
         started
             .0

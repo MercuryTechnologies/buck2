@@ -2285,10 +2285,7 @@ impl BazelEventConverter {
                     .and_then(|m| first_metadata(m, &["HOST", "BUILD_HOST", "hostname", "host"]))
                     .or_else(|| env::var("HOSTNAME").ok())
                     .unwrap_or_default(),
-                user: metadata
-                    .and_then(|m| first_metadata(m, &["USER", "BUILD_USER", "username", "user"]))
-                    .or_else(|| env::var("USER").ok())
-                    .unwrap_or_default(),
+                user: reported_user(metadata).unwrap_or_default(),
             })),
             last_message: false,
         }
@@ -4050,12 +4047,7 @@ fn workspace_status_event_from_metadata(
         "BUILD_EMBED_LABEL",
         first_metadata_opt(metadata, &["BUILD_EMBED_LABEL", "EMBED_LABEL"]).unwrap_or_default(),
     );
-    add_workspace_item(
-        &mut items,
-        "BUILD_USER",
-        first_metadata_opt(metadata, &["USER", "BUILD_USER", "username", "user"])
-            .or_else(|| env::var("USER").ok()),
-    );
+    add_workspace_item(&mut items, "BUILD_USER", reported_user(metadata));
     add_workspace_item(
         &mut items,
         "BUILD_HOST",
@@ -4161,6 +4153,32 @@ fn add_workspace_item_value(
     });
 }
 
+/// The user BuildBuddy shows for an invocation: one named in the metadata, else the CI
+/// system's actor, else the machine's user. On a CI runner the machine's user is the
+/// runner's account, the same for every build, so the actor comes first.
+fn reported_user(metadata: Option<&IntentionallyStdHashMap<String, String>>) -> Option<String> {
+    reported_user_with(metadata, |key| env::var(key).ok())
+}
+
+/// The variables in which CI systems name who started a build, as BuildBuddy reads them.
+const CI_ACTOR_VARS: [&str; 4] = [
+    "GITHUB_ACTOR",
+    "BUILDKITE_BUILD_CREATOR",
+    "GITLAB_USER_NAME",
+    "CIRCLE_USERNAME",
+];
+
+fn reported_user_with(
+    metadata: Option<&IntentionallyStdHashMap<String, String>>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let non_empty = |key: &str| env(key).filter(|value| !value.is_empty());
+    first_metadata_opt(metadata, &["USER", "BUILD_USER"])
+        .or_else(|| CI_ACTOR_VARS.into_iter().find_map(non_empty))
+        .or_else(|| first_metadata_opt(metadata, &["username", "user"]))
+        .or_else(|| non_empty("USER"))
+}
+
 fn add_metadata_alias(metadata: &mut BTreeMap<String, String>, key: &str, value: Option<String>) {
     if let Some(value) = value
         && !value.is_empty()
@@ -4215,11 +4233,7 @@ fn build_metadata_from_command(
     add_metadata_alias(
         &mut metadata,
         "USER",
-        first_metadata(
-            &command.metadata,
-            &["USER", "BUILD_USER", "username", "user"],
-        )
-        .or_else(|| env::var("USER").ok()),
+        reported_user(Some(&command.metadata)),
     );
     add_metadata_alias(
         &mut metadata,
@@ -4297,11 +4311,7 @@ fn build_metadata_from_invocation(
     add_metadata_alias(
         &mut metadata,
         "USER",
-        first_metadata_opt(
-            invocation_metadata(record),
-            &["USER", "BUILD_USER", "username", "user"],
-        )
-        .or_else(|| env::var("USER").ok()),
+        reported_user(invocation_metadata(record)),
     );
     add_metadata_alias(
         &mut metadata,
