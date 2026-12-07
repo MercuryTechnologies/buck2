@@ -103,6 +103,7 @@ impl CommandLifecycleObserver for EventForwarder {
         let run = Run {
             program,
             working_dir,
+            lock: command.forwarding_lock.to_owned(),
             header: encode::header(command),
         };
         let (items_tx, items_rx) = mpsc::unbounded_channel();
@@ -148,6 +149,7 @@ impl Drop for RunSlot {
 struct Run {
     program: AbsPathBuf,
     working_dir: AbsPathBuf,
+    lock: AbsPathBuf,
     /// The event log's header, written first.
     header: Vec<u8>,
 }
@@ -294,8 +296,15 @@ fn take(
 async fn launch(shared: &Arc<Shared>, run: &Run) -> Option<Helper> {
     let launched = {
         let shared = shared.dupe();
-        let (program, working_dir) = (run.program.clone(), run.working_dir.clone());
-        tokio::task::spawn_blocking(move || shared.launcher.launch(&program, &working_dir)).await
+        let (program, working_dir, lock) = (
+            run.program.clone(),
+            run.working_dir.clone(),
+            run.lock.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            shared.launcher.launch(&program, &working_dir, Some(&lock))
+        })
+        .await
     };
     match launched {
         Ok(Ok(helper)) => Some(helper),
@@ -463,7 +472,12 @@ mod tests {
     }
 
     impl LaunchHelper for FakeLauncher {
-        fn launch(&self, program: &AbsPath, working_dir: &AbsPath) -> io::Result<Helper> {
+        fn launch(
+            &self,
+            program: &AbsPath,
+            working_dir: &AbsPath,
+            _lock: Option<&AbsPath>,
+        ) -> io::Result<Helper> {
             let launch = self.launches.lock().pop_front();
             let capacity = match launch {
                 None => ROOMY_PIPE,
@@ -741,6 +755,11 @@ mod tests {
                 client_metadata: &self.client_metadata,
                 event_forwarding_settings: &self.settings,
                 bes_forwarder: self.bes_forwarder.as_deref(),
+                forwarding_lock: &self
+                    .project_root
+                    .root()
+                    .as_abs_path()
+                    .join("buck-out/v2/log/event-forwarding.lock"),
                 start_time: start_time(),
             })
         }

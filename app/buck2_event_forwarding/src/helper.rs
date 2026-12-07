@@ -21,8 +21,14 @@ use tokio::process::Child;
 
 /// Starts helpers: real processes in the daemon, fakes in tests.
 pub(crate) trait LaunchHelper: Send + Sync {
-    /// Starts `program`, with no arguments, in `working_dir`.
-    fn launch(&self, program: &AbsPath, working_dir: &AbsPath) -> io::Result<Helper>;
+    /// Starts `program`, with no arguments, in `working_dir`. On Unix the helper holds a shared
+    /// lock on the file `lock` until it and every process it started with the file have exited.
+    fn launch(
+        &self,
+        program: &AbsPath,
+        working_dir: &AbsPath,
+        lock: Option<&AbsPath>,
+    ) -> io::Result<Helper>;
 }
 
 /// A running helper.
@@ -43,14 +49,20 @@ pub(crate) trait HelperProcess: Send {
 
 /// Starts each helper as a child process of the daemon: on Unix in a process group of its own,
 /// with the daemon's environment, its standard input a pipe, and its standard output and error
-/// discarded. Dropping a helper kills it.
+/// discarded. Dropping a helper leaves it running, so a helper that a daemon started outlives the
+/// daemon and finishes forwarding once its input closes.
 ///
 /// Starting a process can block, for example while the program's file system answers slowly, so
 /// call [`LaunchHelper::launch`] from a thread that may block.
 pub(crate) struct ProcessLauncher;
 
 impl LaunchHelper for ProcessLauncher {
-    fn launch(&self, program: &AbsPath, working_dir: &AbsPath) -> io::Result<Helper> {
+    fn launch(
+        &self,
+        program: &AbsPath,
+        working_dir: &AbsPath,
+        lock: Option<&AbsPath>,
+    ) -> io::Result<Helper> {
         let mut command = background_command(program.as_path());
         command
             .current_dir(working_dir.as_path())
@@ -59,9 +71,42 @@ impl LaunchHelper for ProcessLauncher {
             .stderr(Stdio::null());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = tokio::process::Command::from(command)
-            .kill_on_drop(true)
-            .spawn()?;
+        #[cfg(unix)]
+        let lock = lock.and_then(|lock| {
+            match buck2_wrapper_common::forwarding_lock::hold_shared(lock.as_path()) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    tracing::warn!(
+                        "Cannot lock `{}` for the event forwarding helper, so `buck2 kill` will not wait for it: {error}",
+                        lock.as_path().display()
+                    );
+                    None
+                }
+            }
+        });
+        #[cfg(unix)]
+        if let Some(lock) = &lock {
+            let fd = std::os::fd::AsRawFd::as_raw_fd(lock);
+            // Clearing close-on-exec in the child, rather than in the daemon, keeps the lock out of
+            // the other processes the daemon starts meanwhile, such as local actions.
+            // SAFETY: the closure runs between fork and exec and calls only `fcntl`, which is
+            // async-signal-safe.
+            unsafe {
+                std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        let _unused = lock;
+        let mut child = tokio::process::Command::from(command).spawn()?;
+        // Once the helper runs it holds the lock; the daemon's copy would hold it until the daemon
+        // exits.
+        #[cfg(unix)]
+        drop(lock);
         let input = child.stdin.take().expect("the helper's input is piped");
         Ok(Helper {
             input: Box::new(input),
@@ -118,9 +163,17 @@ mod tests {
 
     use super::*;
 
-    /// Runs `script` as a helper through `sh`, in a fresh directory.
     #[cfg(unix)]
     async fn launch_script(script: &str) -> (tempfile::TempDir, Helper) {
+        launch_script_locked(script, None).await
+    }
+
+    /// Runs `script` as a helper through `sh`, in a fresh directory.
+    #[cfg(unix)]
+    async fn launch_script_locked(
+        script: &str,
+        lock: Option<&AbsPath>,
+    ) -> (tempfile::TempDir, Helper) {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("helper.sh");
         std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -136,7 +189,7 @@ mod tests {
         // script fails with "Text file busy" until that process runs its own program.
         let helper = within_a_minute(async {
             loop {
-                match ProcessLauncher.launch(&program, &working_dir) {
+                match ProcessLauncher.launch(&program, &working_dir, lock) {
                     Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
@@ -244,6 +297,47 @@ mod tests {
         ends(started).await;
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_helper_holds_its_lock_until_it_exits() {
+        use buck2_wrapper_common::forwarding_lock::Released;
+        use buck2_wrapper_common::forwarding_lock::wait_until_released;
+
+        let lock_dir = tempfile::tempdir().unwrap();
+        let lock = AbsPathBuf::new(lock_dir.path().join("log/event-forwarding.lock")).unwrap();
+        let (_dir, mut helper) = launch_script_locked("exec cat > /dev/null", Some(&lock)).await;
+        assert_eq!(
+            wait_until_released(lock.as_path(), Duration::from_millis(200))
+                .await
+                .unwrap(),
+            Released::TimedOut
+        );
+
+        drop(helper.input);
+        within_a_minute(helper.process.exited()).await;
+        assert_eq!(
+            wait_until_released(lock.as_path(), Duration::from_secs(60))
+                .await
+                .unwrap(),
+            Released::Yes
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_a_helper_leaves_it_running() {
+        let (dir, helper) = launch_script("echo $$ > started; exec sleep 3600 < /dev/null").await;
+        let started = pid_written_to(dir.path(), "started").await;
+        drop(helper);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let still_running = !has_ended(started);
+        let _ignored = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(started).unwrap()),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        assert!(still_running, "the helper should outlive its handle");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn killing_a_helper_ends_it() {
@@ -263,6 +357,10 @@ mod tests {
             .build()
             .unwrap();
         let _guard = runtime.enter();
-        assert!(ProcessLauncher.launch(&program, &working_dir).is_err());
+        assert!(
+            ProcessLauncher
+                .launch(&program, &working_dir, None)
+                .is_err()
+        );
     }
 }
