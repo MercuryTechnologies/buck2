@@ -28,6 +28,8 @@ use buck2_core::fs::project::ProjectRoot;
 use buck2_data::ClientMetadata;
 use buck2_events::BuckEvent;
 use buck2_fs::paths::abs_path::AbsPath;
+use buck2_fs::paths::abs_path::AbsPathBuf;
+use buck2_fs::paths::forward_rel_path::ForwardRelativePath;
 use buck2_settings::EventForwarding;
 use buck2_util::late_binding::LateBinding;
 use buck2_wrapper_common::invocation_id::TraceId;
@@ -72,6 +74,9 @@ pub struct StartedCommand<'a> {
     /// The Build Event Service forwarder to start for the command when `event_forwarding` is
     /// off: set when the project's buckconfig names a Build Event Service.
     pub bes_forwarder: Option<&'a AbsPath>,
+    /// The file each helper holds a shared lock on while it runs, which `buck2 kill` waits on:
+    /// `forwarding_lock_path` of the tenant's log directory, as the client computes it too.
+    pub forwarding_lock: &'a AbsPath,
     pub start_time: SystemTime,
 }
 
@@ -92,6 +97,13 @@ impl ObservedCommand {
         let Some(observer) = *COMMAND_LIFECYCLE_OBSERVER.get()? else {
             return Ok(Self::default());
         };
+        let forwarding_lock =
+            AbsPathBuf::new(buck2_wrapper_common::forwarding_lock::forwarding_lock_path(
+                paths
+                    .buck_out_path()
+                    .join(ForwardRelativePath::unchecked_new("log"))
+                    .as_path(),
+            ))?;
         Ok(Self(observer.command_started(&StartedCommand {
             trace_id,
             sanitized_argv: &client_ctx.sanitized_argv,
@@ -100,6 +112,7 @@ impl ObservedCommand {
             client_metadata: &client_ctx.client_metadata,
             event_forwarding_settings,
             bes_forwarder,
+            forwarding_lock: &forwarding_lock,
             start_time: SystemTime::now(),
         })))
     }
