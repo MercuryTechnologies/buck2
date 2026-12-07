@@ -89,6 +89,10 @@ mod tests {
         let project_root = ProjectRoot::new_unchecked(AbsNormPathBuf::unchecked_new(
             PathBuf::from(if cfg!(windows) { "C:\\repo" } else { "/repo" }),
         ));
+        let lock = project_root
+            .root()
+            .as_abs_path()
+            .join("event-forwarding.lock");
         header(&StartedCommand {
             trace_id,
             sanitized_argv: &argv,
@@ -97,6 +101,7 @@ mod tests {
             client_metadata: &[],
             event_forwarding_settings: &EventForwarding::default(),
             bes_forwarder: None,
+            forwarding_lock: &lock,
             start_time: start_time(),
         })
     }
