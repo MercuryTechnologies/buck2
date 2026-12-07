@@ -31,6 +31,7 @@ use crate::is_buck2::is_buck2_exe;
 use crate::pid::Pid;
 
 mod cleanall;
+pub mod forwarding_lock;
 pub mod invocation_id;
 pub mod is_buck2;
 pub mod kill;

@@ -55,6 +55,11 @@
 //! or been killed, the daemon also kills every process still in that group. A daemon that exits
 //! leaves its helpers to exit as their input closes.
 //!
+//! On Unix each helper starts holding a shared `flock` lock on `event-forwarding.lock` in the
+//! daemon's log directory, `buck-out/<isolation dir>/log`, through an inherited file descriptor.
+//! `buck2 kill` waits, for at most its `--bes-drain-timeout`, until no process holds that lock, so
+//! the helpers finish sending the events of the commands the kill ended before it returns.
+//!
 //! Starting the helper and writing to it never holds up a command: a helper that does not start,
 //! reads slowly, or exits early only misses messages. The daemon gives up on writing the result
 //! 60 seconds after the command ended, and then the input closes without the frame's end.
