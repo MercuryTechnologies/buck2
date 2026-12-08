@@ -4289,7 +4289,7 @@ fn build_metadata_from_invocation(
     if let Some(version_control_revision) = record.version_control_revision.as_ref() {
         add_version_control_metadata(&mut metadata, version_control_revision);
     }
-    if let Some(revision) = record.hg_revision.as_ref()
+    if let Some(revision) = record.hg_revision.as_ref().or(record.git_revision.as_ref())
         && !revision.is_empty()
     {
         metadata.insert("COMMIT_SHA".to_owned(), revision.clone());
@@ -4346,7 +4346,10 @@ fn add_version_control_metadata(
     metadata: &mut BTreeMap<String, String>,
     revision: &buck2_data::VersionControlRevision,
 ) {
-    if let Some(revision) = revision.hg_revision.as_ref()
+    if let Some(revision) = revision
+        .hg_revision
+        .as_ref()
+        .or(revision.git_revision.as_ref())
         && !revision.is_empty()
     {
         metadata.insert("COMMIT_SHA".to_owned(), revision.clone());
@@ -12198,6 +12201,37 @@ mod tests {
                 .get("HAS_LOCAL_CHANGES")
                 .map(String::as_str),
             Some("true")
+        );
+    }
+
+    #[test]
+    fn invocation_record_emits_git_revision_as_commit_sha() {
+        let mut converter = BazelEventConverter::default();
+        let events = converter.convert(
+            1,
+            &trace_event(buck2_data::buck_event::Data::Record(
+                buck2_data::RecordEvent {
+                    data: Some(buck2_data::record_event::Data::InvocationRecord(Box::new(
+                        buck2_data::InvocationRecord {
+                            outcome: Some(buck2_data::InvocationOutcome::Success as i32),
+                            git_revision: Some("0123456789abcdef".to_owned()),
+                            ..Default::default()
+                        },
+                    ))),
+                },
+            )),
+        );
+
+        let metadata = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::BuildMetadata(metadata)) => Some(metadata),
+                _ => None,
+            })
+            .expect("build metadata");
+        assert_eq!(
+            metadata.metadata.get("COMMIT_SHA").map(String::as_str),
+            Some("0123456789abcdef")
         );
     }
 
