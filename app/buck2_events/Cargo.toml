@@ -45,6 +45,7 @@ tokio-stream.workspace = true
 tonic.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+whoami.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 sys-info.workspace = true

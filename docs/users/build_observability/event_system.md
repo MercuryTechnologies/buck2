@@ -132,18 +132,35 @@ BES server to understand Buck2's `BuckEvent` schema. The `bazel` format is a
 best-effort compatibility mode for BES servers and web UIs that already know how
 to render Bazel BEP, such as BuildBuddy.
 
-Additional Bazel `BuildMetadata` entries can be configured under `[bes]`:
+In `bazel` mode the `BuildMetadata` and `WorkspaceStatus` events carry the
+command's metadata: what Buck2 detects itself (such as `username`, `hostname`
+and the commit) and the entries of the `[buck2_metadata]` section:
 
 ```ini
-[bes]
-event_format = bazel
-build_metadata = PARENT_RUN_ID=workflow-run-id,PARENT_INVOCATION_ID=workflow-invocation-id
+[buck2_metadata]
+ROLE = CI
+REPO_URL = $REPO_URL
+BRANCH_NAME = $BRANCH_NAME
+PARENT_RUN_ID = $WORKFLOW_RUN_ID
+TAG_team = builds
 ```
 
-These entries are merged into Bazel-format `BuildMetadata` events. Metadata
-already present on the Buck2 command takes precedence over configured defaults.
-`header` and `build_metadata` values support `$VAR` and `${VAR}` environment
-variable expansion before Buck2 parses their `KEY=VALUE` entries.
+Values support `$VAR` environment variable expansion, read when the daemon
+starts; a key whose variable is unset is skipped with a warning. An entry
+cannot replace a key Buck2 detects itself, such as `username` or `hostname`.
+
+The converter reads nothing from the environment. The user it reports is the
+first non-empty of the metadata keys `USER`, `BUILD_USER`, `username` and
+`user`, and the host the first of `HOST`, `BUILD_HOST`, `hostname` and `host`,
+so `username` (the OS login of the Buck2 daemon) is reported unless
+`[buck2_metadata]` sets `USER`. On CI, where that login is the runner's
+account, set `USER` to the actor, and set `ROLE`, `REPO_URL` and `BRANCH_NAME`
+for BuildBuddy to group invocations by repository and branch: Buck2 does not
+send CI variables such as `GITHUB_ACTOR` or `GITHUB_REF`, so BuildBuddy cannot
+derive them.
+
+`header` values in `[bes]` support the same `$VAR` and `${VAR}` expansion
+before Buck2 parses their `NAME=VALUE` entries.
 
 By default the Bazel converter sends an `ActionExecuted` event for every action
 it sees. Bazel sends one only for a failed action unless

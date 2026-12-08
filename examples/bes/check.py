@@ -20,7 +20,10 @@ four commands:
 - a build that fails reports a non-zero exit code in `build_finished`;
 - a test run reports each test's status;
 - `buck2 kill --bes-drain-timeout` waits until a slow server has read and
-  acknowledged a stream the daemon still held when its command ended.
+  acknowledged a stream the daemon still held when its command ended;
+- the user and branch the build reports are the `[buck2_metadata]` ones, with
+  `$VAR`s from the daemon's environment substituted, and nothing else from that
+  environment reaches the server.
 """
 
 import argparse
@@ -34,6 +37,10 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+METADATA_USER = "bes-check-user"
+METADATA_BRANCH = "bes-check-branch"
+# CI variables a converter could guess from, set to values the stream must not carry.
+DECOY_ENV = {"GITHUB_ACTOR": "decoy-actor", "GITHUB_HEAD_REF": "decoy-branch"}
 PROTOS = HERE.parent.parent / "remote_execution" / "oss"
 
 
@@ -111,6 +118,9 @@ class Check:
             "[bes]\n"
             f"  backend = grpc://127.0.0.1:{server.port}\n"
             "  event_format = bazel\n"
+            "[buck2_metadata]\n"
+            f"  USER = {METADATA_USER}\n"
+            "  BRANCH_NAME = $BES_CHECK_BRANCH\n"
         )
 
     def run(self, *args: str) -> tuple:
@@ -146,6 +156,40 @@ class Check:
         print(f"  {'ok' if ok else 'FAILED'}: {what}")
         if not ok:
             self.failures.append(what)
+
+    def expect_configured_metadata(self, stream: list) -> None:
+        events = [row for row in stream if row["rpc"] == "stream"]
+        metadata = {}
+        for row in events:
+            metadata.update(row.get("metadata", {}))
+        started = [row for row in events if row.get("bazel_id") == "started"]
+        status = [row for row in events if "workspace_status" in row]
+        self.expect(
+            metadata.get("USER") == METADATA_USER,
+            f"BuildMetadata's USER is {METADATA_USER} ({metadata.get('USER')})",
+        )
+        self.expect(
+            metadata.get("BRANCH_NAME") == METADATA_BRANCH,
+            f"BuildMetadata's BRANCH_NAME is $BES_CHECK_BRANCH substituted "
+            f"({metadata.get('BRANCH_NAME')})",
+        )
+        self.expect(
+            bool(started) and started[0].get("user") == METADATA_USER,
+            "`started` reports the same user",
+        )
+        self.expect(
+            bool(status)
+            and status[0]["workspace_status"].get("BUILD_USER") == METADATA_USER,
+            "WorkspaceStatus' BUILD_USER is the same user",
+        )
+        self.expect("ROLE" not in metadata, "no ROLE is reported unless configured")
+        recorded = json.dumps(events)
+        leaked = [value for value in DECOY_ENV.values() if f'"{value}"' in recorded]
+        self.expect(not leaked, f"no CI variable reaches the server ({leaked})")
+        self.expect(
+            not any("client_env" in row.get("options", []) for row in events),
+            "the command line has no `--client_env` option",
+        )
 
     def expect_complete_stream(self, stream: list, exit_ok: bool) -> None:
         events = [row for row in stream if row["rpc"] == "stream"]
@@ -190,6 +234,7 @@ def main() -> None:
     parser.add_argument("--buck2", required=True)
     args = parser.parse_args()
 
+    os.environ.update(DECOY_ENV, CI="true", BES_CHECK_BRANCH=METADATA_BRANCH)
     work = Path(tempfile.mkdtemp(prefix="buck2-bes-check-"))
     (work / "stubs").mkdir()
     generate_stubs(work / "stubs")
@@ -214,6 +259,8 @@ def main() -> None:
 
     print("A build that succeeds:")
     check.expect_complete_stream(server.stream(build_ok), exit_ok=True)
+    print("The metadata a build reports:")
+    check.expect_configured_metadata(server.stream(build_ok))
     print("A build that fails:")
     check.expect_complete_stream(server.stream(build_fail), exit_ok=False)
     print("A test run:")

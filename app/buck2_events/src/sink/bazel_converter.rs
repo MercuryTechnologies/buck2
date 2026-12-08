@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::env;
 use std::io::Write;
 
 use bazel_bep_proto::blaze;
@@ -1226,7 +1225,6 @@ fn render_progress_phase_with_running(
 
 #[derive(Debug, Default)]
 pub(crate) struct BazelEventConverter {
-    build_metadata: BTreeMap<String, String>,
     skip_successful_action_events: bool,
     saw_started: bool,
     saw_finished: bool,
@@ -1283,15 +1281,8 @@ pub(crate) struct BazelEventConverter {
 }
 
 impl BazelEventConverter {
-    pub(crate) fn new_with_options<I>(
-        build_metadata: I,
-        upload_successful_action_events: bool,
-    ) -> Self
-    where
-        I: IntoIterator<Item = (String, String)>,
-    {
+    pub(crate) fn new_with_options(upload_successful_action_events: bool) -> Self {
         Self {
-            build_metadata: build_metadata.into_iter().collect(),
             skip_successful_action_events: !upload_successful_action_events,
             ..Self::default()
         }
@@ -1409,15 +1400,12 @@ impl BazelEventConverter {
                     workspace_status_event(command, event.timestamp.as_ref()),
                     events,
                 );
-                events.push(build_metadata_event(&build_metadata_from_command(
-                    command,
-                    &self.build_metadata,
-                )));
+                events.push(build_metadata_event(&build_metadata_from_command(command)));
             }
             Some(buck2_data::span_start_event::Data::CommandCritical(command)) => {
                 let metadata = metadata_map_from_hash_map(&command.metadata);
-                if !metadata.is_empty() || !self.build_metadata.is_empty() {
-                    events.push(self.build_metadata_event(&metadata));
+                if !metadata.is_empty() {
+                    events.push(build_metadata_event(&metadata));
                 }
             }
             Some(buck2_data::span_start_event::Data::Analysis(analysis)) => {
@@ -1643,7 +1631,7 @@ impl BazelEventConverter {
                 if !session.session_id.is_empty() {
                     metadata.insert("BUCK2_RE_SESSION_ID".to_owned(), session.session_id.clone());
                 }
-                events.push(self.build_metadata_event(&metadata));
+                events.push(build_metadata_event(&metadata));
             }
             Some(buck2_data::instant_event::Data::ReLogStreamAvailable(streams)) => {
                 if let Some(event) = self.test_progress_event_from_re_log_stream(streams) {
@@ -1665,7 +1653,7 @@ impl BazelEventConverter {
                     );
                 }
                 if !metadata.is_empty() {
-                    events.push(self.build_metadata_event(&metadata));
+                    events.push(build_metadata_event(&metadata));
                 }
             }
             Some(buck2_data::instant_event::Data::BuildGraphInfo(info)) => {
@@ -1698,14 +1686,14 @@ impl BazelEventConverter {
                     metadata.insert("BUCK2_ISOLATION_DIR".to_owned(), isolation_dir.clone());
                 }
                 if !metadata.is_empty() {
-                    events.push(self.build_metadata_event(&metadata));
+                    events.push(build_metadata_event(&metadata));
                 }
             }
             Some(buck2_data::instant_event::Data::VersionControlRevision(revision)) => {
                 let mut metadata = BTreeMap::new();
                 add_version_control_metadata(&mut metadata, revision);
                 if !metadata.is_empty() {
-                    events.push(self.build_metadata_event(&metadata));
+                    events.push(build_metadata_event(&metadata));
                 }
             }
             Some(buck2_data::instant_event::Data::TestDiscovery(discovery)) => {
@@ -1782,7 +1770,9 @@ impl BazelEventConverter {
                 self.emit_invocation_command_context(event, record, events);
                 self.emit_pending_pattern_expanded(&[], events, true);
                 self.emit_completed_updates_for_actions(events);
-                events.push(self.build_metadata_event(&build_metadata_from_invocation(record)));
+                events.push(build_metadata_event(&build_metadata_from_invocation(
+                    record,
+                )));
                 self.push_convenience_symlinks_identified(&[], events);
                 self.push_all_held_test_events(events);
                 self.push_finished(finished_event_from_invocation_record(event, record), events);
@@ -1937,7 +1927,6 @@ impl BazelEventConverter {
             canonical_structured_command_line_event_from_args(
                 &record.cli_args,
                 &command_name,
-                client_env_options_from_metadata(metadata),
                 self.remote_services,
             ),
             events,
@@ -1970,10 +1959,6 @@ impl BazelEventConverter {
             return;
         }
         events.push(event);
-    }
-
-    fn build_metadata_event(&self, metadata: &BTreeMap<String, String>) -> bep::BuildEvent {
-        build_metadata_event_with_defaults(&self.build_metadata, metadata)
     }
 
     fn remember_target_patterns(&mut self, patterns: &buck2_data::ParsedTargetPatterns) {
@@ -2032,8 +2017,6 @@ impl BazelEventConverter {
         );
         let mut children = if !exact_children.is_empty() {
             exact_children
-        } else if let Some(root_cell) = self.build_metadata.get("ROOT_CELL") {
-            configured_target_children_from_exact_patterns_for_root_cell(&patterns, root_cell)
         } else {
             Vec::new()
         };
@@ -2277,10 +2260,7 @@ impl BazelEventConverter {
                     .or_else(|| workspace_directory_fallback.map(str::to_owned))
                     .unwrap_or_default(),
                 server_pid: i64::from(std::process::id()),
-                host: metadata
-                    .and_then(|m| first_metadata(m, &["HOST", "BUILD_HOST", "hostname", "host"]))
-                    .or_else(|| env::var("HOSTNAME").ok())
-                    .unwrap_or_default(),
+                host: reported_host(metadata).unwrap_or_default(),
                 user: reported_user(metadata).unwrap_or_default(),
             })),
             last_message: false,
@@ -3643,7 +3623,6 @@ fn canonical_structured_command_line_event(
     canonical_structured_command_line_event_from_args(
         &command.cli_args,
         &command_name(command),
-        client_env_options(command),
         remote_services,
     )
 }
@@ -3651,7 +3630,6 @@ fn canonical_structured_command_line_event(
 fn canonical_structured_command_line_event_from_args(
     args: &[String],
     command_name: &str,
-    client_env_options: Vec<cl::Option>,
     remote_services: BesRemoteServices,
 ) -> bep::BuildEvent {
     let mut sections = Vec::new();
@@ -3664,7 +3642,6 @@ fn canonical_structured_command_line_event_from_args(
     let mut options = parsed.options;
     let re_client_options = re_client_options(&options, remote_services);
     options.extend(re_client_options);
-    options.extend(client_env_options);
     if !options.is_empty() {
         sections.push(option_section("command options", options));
     }
@@ -3903,76 +3880,6 @@ fn normalize_option_name(name: &str) -> String {
     name.trim_start_matches('-').replace('-', "_")
 }
 
-fn client_env_options(command: &buck2_data::CommandStart) -> Vec<cl::Option> {
-    client_env_options_from_metadata(Some(&command.metadata))
-}
-
-fn client_env_options_from_metadata(
-    metadata: Option<&IntentionallyStdHashMap<String, String>>,
-) -> Vec<cl::Option> {
-    let mut values = BTreeMap::new();
-    insert_env_option(
-        &mut values,
-        "USER",
-        first_metadata_opt(metadata, &["USER", "BUILD_USER", "username", "user"])
-            .or_else(|| env::var("USER").ok()),
-    );
-    insert_env_option(
-        &mut values,
-        "HOST",
-        first_metadata_opt(metadata, &["HOST", "BUILD_HOST", "hostname", "host"])
-            .or_else(|| env::var("HOSTNAME").ok()),
-    );
-    for key in [
-        "CI",
-        "GITHUB_ACTOR",
-        "GITHUB_REPOSITORY",
-        "GITHUB_REF",
-        "GITHUB_HEAD_REF",
-        "GITHUB_SHA",
-        "BUILDKITE_BUILD_CREATOR",
-        "BUILDKITE_REPO",
-        "BUILDKITE_BRANCH",
-        "BUILDKITE_COMMIT",
-        "CIRCLE_USERNAME",
-        "CIRCLE_REPOSITORY_URL",
-        "CIRCLE_BRANCH",
-        "CIRCLE_SHA1",
-        "GIT_REPOSITORY_URL",
-        "GIT_URL",
-        "GIT_BRANCH",
-        "GIT_COMMIT",
-        "REPO_URL",
-        "COMMIT_SHA",
-    ] {
-        insert_env_option(
-            &mut values,
-            key,
-            first_metadata_opt(metadata, &[key]).or_else(|| env::var(key).ok()),
-        );
-    }
-
-    values
-        .into_iter()
-        .map(|(key, value)| cl::Option {
-            combined_form: format!("--client_env={key}={value}"),
-            option_name: "client_env".to_owned(),
-            option_value: format!("{key}={value}"),
-            effect_tags: Vec::new(),
-            metadata_tags: Vec::new(),
-            source: "Buck2 metadata".to_owned(),
-        })
-        .collect()
-}
-
-fn insert_env_option(values: &mut BTreeMap<String, String>, key: &str, value: Option<String>) {
-    if let Some(value) = value
-        && !value.is_empty()
-    {
-        values.insert(key.to_owned(), value);
-    }
-}
-
 fn options_parsed_event(command: &buck2_data::CommandStart) -> bep::BuildEvent {
     options_parsed_event_from_args(&command.cli_args, &command_name(command))
 }
@@ -4044,12 +3951,7 @@ fn workspace_status_event_from_metadata(
         first_metadata_opt(metadata, &["BUILD_EMBED_LABEL", "EMBED_LABEL"]).unwrap_or_default(),
     );
     add_workspace_item(&mut items, "BUILD_USER", reported_user(metadata));
-    add_workspace_item(
-        &mut items,
-        "BUILD_HOST",
-        first_metadata_opt(metadata, &["HOST", "BUILD_HOST", "hostname", "host"])
-            .or_else(|| env::var("HOSTNAME").ok()),
-    );
+    add_workspace_item(&mut items, "BUILD_HOST", reported_host(metadata));
     let timestamp_millis = workspace_status_timestamp_millis(metadata, timestamp_millis);
     if let Some(timestamp_millis) = timestamp_millis {
         add_workspace_item(
@@ -4149,30 +4051,12 @@ fn add_workspace_item_value(
     });
 }
 
-/// The user BuildBuddy shows for an invocation: one named in the metadata, else the CI
-/// system's actor, else the machine's user. On a CI runner the machine's user is the
-/// runner's account, the same for every build, so the actor comes first.
 fn reported_user(metadata: Option<&IntentionallyStdHashMap<String, String>>) -> Option<String> {
-    reported_user_with(metadata, |key| env::var(key).ok())
+    first_metadata_opt(metadata, &["USER", "BUILD_USER", "username", "user"])
 }
 
-/// The variables in which CI systems name who started a build, as BuildBuddy reads them.
-const CI_ACTOR_VARS: [&str; 4] = [
-    "GITHUB_ACTOR",
-    "BUILDKITE_BUILD_CREATOR",
-    "GITLAB_USER_NAME",
-    "CIRCLE_USERNAME",
-];
-
-fn reported_user_with(
-    metadata: Option<&IntentionallyStdHashMap<String, String>>,
-    env: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
-    let non_empty = |key: &str| env(key).filter(|value| !value.is_empty());
-    first_metadata_opt(metadata, &["USER", "BUILD_USER"])
-        .or_else(|| CI_ACTOR_VARS.into_iter().find_map(non_empty))
-        .or_else(|| first_metadata_opt(metadata, &["username", "user"]))
-        .or_else(|| non_empty("USER"))
+fn reported_host(metadata: Option<&IntentionallyStdHashMap<String, String>>) -> Option<String> {
+    first_metadata_opt(metadata, &["HOST", "BUILD_HOST", "hostname", "host"])
 }
 
 fn add_metadata_alias(metadata: &mut BTreeMap<String, String>, key: &str, value: Option<String>) {
@@ -4190,7 +4074,7 @@ fn default_configuration_event() -> bep::BuildEvent {
         payload: Some(build_event::Payload::Configuration(bep::Configuration {
             mnemonic: DEFAULT_CONFIGURATION_ID.to_owned(),
             platform_name: String::new(),
-            cpu: env::consts::ARCH.to_owned(),
+            cpu: std::env::consts::ARCH.to_owned(),
             make_variable: IntentionallyStdHashMap::new(),
             is_tool: false,
         })),
@@ -4220,12 +4104,8 @@ fn workspace_info_event_from_metadata(
     }
 }
 
-fn build_metadata_from_command(
-    command: &buck2_data::CommandStart,
-    defaults: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let mut metadata = defaults.clone();
-    metadata.extend(command.metadata.iter().map(|(k, v)| (k.clone(), v.clone())));
+fn build_metadata_from_command(command: &buck2_data::CommandStart) -> BTreeMap<String, String> {
+    let mut metadata = metadata_map_from_hash_map(&command.metadata);
     add_metadata_alias(
         &mut metadata,
         "USER",
@@ -4234,11 +4114,7 @@ fn build_metadata_from_command(
     add_metadata_alias(
         &mut metadata,
         "HOST",
-        first_metadata(
-            &command.metadata,
-            &["HOST", "BUILD_HOST", "hostname", "host"],
-        )
-        .or_else(|| env::var("HOSTNAME").ok()),
+        reported_host(Some(&command.metadata)),
     );
     add_metadata_alias(
         &mut metadata,
@@ -4258,9 +4134,6 @@ fn build_metadata_from_command(
     let patterns = target_patterns_from_cli(command);
     if !patterns.is_empty() {
         metadata.insert("PATTERN".to_owned(), patterns.join(" "));
-    }
-    if env::var("CI").is_ok_and(|ci| !ci.is_empty()) {
-        metadata.entry("ROLE".to_owned()).or_insert("CI".to_owned());
     }
     metadata
 }
@@ -4312,11 +4185,7 @@ fn build_metadata_from_invocation(
     add_metadata_alias(
         &mut metadata,
         "HOST",
-        first_metadata_opt(
-            invocation_metadata(record),
-            &["HOST", "BUILD_HOST", "hostname", "host"],
-        )
-        .or_else(|| env::var("HOSTNAME").ok()),
+        reported_host(invocation_metadata(record)),
     );
     add_metadata_alias(
         &mut metadata,
@@ -4336,9 +4205,6 @@ fn build_metadata_from_invocation(
         "COMMIT_SHA",
         first_metadata_opt(invocation_metadata(record), &["COMMIT_SHA", "GIT_COMMIT"]),
     );
-    if env::var("CI").is_ok_and(|ci| !ci.is_empty()) {
-        metadata.entry("ROLE".to_owned()).or_insert("CI".to_owned());
-    }
     metadata
 }
 
@@ -4369,15 +4235,6 @@ fn metadata_map_from_hash_map(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
-}
-
-fn build_metadata_event_with_defaults(
-    defaults: &BTreeMap<String, String>,
-    metadata: &BTreeMap<String, String>,
-) -> bep::BuildEvent {
-    let mut merged = defaults.clone();
-    merged.extend(metadata.iter().map(|(k, v)| (k.clone(), v.clone())));
-    build_metadata_event(&merged)
 }
 
 fn build_metadata_event(metadata: &BTreeMap<String, String>) -> bep::BuildEvent {
@@ -6134,28 +5991,6 @@ fn configured_target_children_from_exact_patterns(patterns: &[String]) -> Vec<be
         .collect()
 }
 
-fn configured_target_children_from_exact_patterns_for_root_cell(
-    patterns: &[String],
-    root_cell: &str,
-) -> Vec<bep::BuildEventId> {
-    let root_cell = root_cell.trim().trim_start_matches('@');
-    if root_cell.is_empty() {
-        return Vec::new();
-    }
-    patterns
-        .iter()
-        .filter_map(|pattern| exact_target_label_from_pattern(pattern))
-        .filter_map(|label| {
-            label
-                .strip_prefix("//")
-                .map(|target| format!("@{root_cell}//{target}"))
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(target_configured_id)
-        .collect()
-}
-
 fn exact_target_label_from_pattern(pattern: &str) -> Option<String> {
     let pattern = pattern.trim();
     if pattern.contains("...") {
@@ -7636,54 +7471,6 @@ mod tests {
     // BuildBuddy's key for who may read an invocation (https://www.buildbuddy.io/docs/guide-metadata/).
     const BUILDBUDDY_VISIBILITY_KEY: &str = "VISIBILITY";
 
-    /// The user a fixture's machine user reports as: under CI, as when these tests run in
-    /// GitHub Actions, the actor comes first.
-    fn fixture_user(machine_user: &str) -> String {
-        CI_ACTOR_VARS
-            .into_iter()
-            .find_map(|key| env::var(key).ok().filter(|value| !value.is_empty()))
-            .unwrap_or_else(|| machine_user.to_owned())
-    }
-
-    #[test]
-    fn reported_user_prefers_explicit_user_then_ci_actor_then_machine_user() {
-        let metadata = |pairs: &[(&str, &str)]| -> IntentionallyStdHashMap<String, String> {
-            pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |key: &str| {
-                pairs
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| (*v).to_owned())
-            }
-        };
-        let machine = metadata(&[("username", "gha-runner")]);
-
-        assert_eq!(
-            reported_user_with(Some(&machine), env(&[("GITHUB_ACTOR", "octocat")])),
-            Some("octocat".to_owned())
-        );
-        assert_eq!(
-            reported_user_with(
-                Some(&metadata(&[("USER", "alice"), ("username", "gha-runner")])),
-                env(&[("GITHUB_ACTOR", "octocat")])
-            ),
-            Some("alice".to_owned())
-        );
-        assert_eq!(
-            reported_user_with(Some(&machine), env(&[("GITHUB_ACTOR", ""), ("USER", "x")])),
-            Some("gha-runner".to_owned())
-        );
-        assert_eq!(
-            reported_user_with(None, env(&[("USER", "bob")])),
-            Some("bob".to_owned())
-        );
-    }
-
     fn trace_event(data: buck2_data::buck_event::Data) -> buck2_data::BuckEvent {
         buck2_data::BuckEvent {
             timestamp: Some(Timestamp {
@@ -7870,7 +7657,7 @@ mod tests {
         assert_eq!(started.start_time_millis, 1_000);
         assert_eq!(started.server_pid, i64::from(std::process::id()));
         assert_eq!(started.host, "workstation");
-        assert_eq!(started.user, fixture_user("alice"));
+        assert_eq!(started.user, "alice");
         assert!(
             events[0]
                 .children
@@ -7938,9 +7725,11 @@ mod tests {
             option.option_name == "remote_cache"
                 && option.option_value == "grpc://cache.example.com"
         }));
-        assert!(options.iter().any(|option| {
-            option.option_name == "client_env" && option.option_value == "USER=alice"
-        }));
+        assert!(
+            !options
+                .iter()
+                .any(|option| option.option_name == "client_env")
+        );
         assert!(
             events
                 .iter()
@@ -7968,7 +7757,7 @@ mod tests {
         );
         assert_eq!(
             build_metadata.metadata.get("USER").map(String::as_str),
-            Some(fixture_user("alice").as_str())
+            Some("alice")
         );
         assert_eq!(
             build_metadata.metadata.get("HOST").map(String::as_str),
@@ -8392,10 +8181,7 @@ mod tests {
     fn convert_build_with_successful_and_failed_actions(
         upload_successful_action_events: bool,
     ) -> Vec<bep::BuildEvent> {
-        let mut converter = BazelEventConverter::new_with_options(
-            std::iter::empty::<(String, String)>(),
-            upload_successful_action_events,
-        );
+        let mut converter = BazelEventConverter::new_with_options(upload_successful_action_events);
         let passing = configured_target_with_package("pkg", "passing", "cfg");
         let failing = configured_target_with_package("pkg", "failing", "cfg");
         let mut events = Vec::new();
@@ -8683,8 +8469,7 @@ mod tests {
 
     #[test]
     fn successful_action_upload_filter_keeps_progress() {
-        let mut converter =
-            BazelEventConverter::new_with_options(std::iter::empty::<(String, String)>(), false);
+        let mut converter = BazelEventConverter::new_with_options(false);
         let mut events = Vec::new();
         let target = configured_target();
         let key = buck2_data::ActionKey {
@@ -9504,8 +9289,9 @@ mod tests {
         assert_eq!(chunk_values(canonical, "command"), vec!["build"]);
         assert_eq!(chunk_values(canonical, "residue"), vec!["//:buck2"]);
         assert!(
-            option_values(canonical, "command options")
-                .contains(&"--client_env=USER=alice".to_owned())
+            !option_values(canonical, "command options")
+                .iter()
+                .any(|option| option.starts_with("--client_env"))
         );
 
         let options_parsed = final_events
@@ -9538,10 +9324,7 @@ mod tests {
                 .find(|item| item.key == key)
                 .map(|item| item.value.as_str())
         };
-        assert_eq!(
-            workspace_item("BUILD_USER"),
-            Some(fixture_user("alice").as_str())
-        );
+        assert_eq!(workspace_item("BUILD_USER"), Some("alice"));
         assert_eq!(workspace_item("BUILD_HOST"), Some("workstation"));
         assert_eq!(workspace_item("BUILD_TIMESTAMP"), Some("2"));
         assert_eq!(
@@ -9560,7 +9343,7 @@ mod tests {
             .expect("build metadata");
         assert_eq!(
             build_metadata.metadata.get("USER").map(String::as_str),
-            Some(fixture_user("alice").as_str())
+            Some("alice")
         );
         assert_eq!(
             build_metadata
@@ -9642,7 +9425,7 @@ mod tests {
         assert_eq!(started.1.working_directory, "/repo/subdir");
         assert_eq!(started.1.workspace_directory, "/repo");
         assert_eq!(started.1.host, "workstation");
-        assert_eq!(started.1.user, fixture_user("alice"));
+        assert_eq!(started.1.user, "alice");
         assert!(
             started
                 .0
@@ -9728,16 +9511,13 @@ mod tests {
 
     #[test]
     fn command_start_preserves_explicit_buildbuddy_visibility() {
-        let event = build_metadata_event(&build_metadata_from_command(
-            &buck2_data::CommandStart {
-                metadata: IntentionallyStdHashMap::from([(
-                    BUILDBUDDY_VISIBILITY_KEY.to_owned(),
-                    "PRIVATE".to_owned(),
-                )]),
-                ..Default::default()
-            },
-            &BTreeMap::new(),
-        ));
+        let event = build_metadata_event(&build_metadata_from_command(&buck2_data::CommandStart {
+            metadata: IntentionallyStdHashMap::from([(
+                BUILDBUDDY_VISIBILITY_KEY.to_owned(),
+                "PRIVATE".to_owned(),
+            )]),
+            ..Default::default()
+        }));
 
         let build_metadata = match event.payload.as_ref() {
             Some(build_event::Payload::BuildMetadata(metadata)) => metadata,
@@ -9752,68 +9532,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn user_set_public_visibility_passes_through() {
-        // `[bes] build_metadata = VISIBILITY=PUBLIC` reaches the converter as its configured
-        // metadata, and `[buck2_metadata] VISIBILITY = PUBLIC` as the command's own.
-        for (configured, command) in [
-            (
-                vec![(BUILDBUDDY_VISIBILITY_KEY.to_owned(), "PUBLIC".to_owned())],
-                IntentionallyStdHashMap::default(),
-            ),
-            (
-                Vec::new(),
-                IntentionallyStdHashMap::from([(
-                    BUILDBUDDY_VISIBILITY_KEY.to_owned(),
-                    "PUBLIC".to_owned(),
-                )]),
-            ),
-        ] {
-            let mut converter = BazelEventConverter::new_with_options(configured, true);
-            let event = trace_event(buck2_data::buck_event::Data::SpanStart(
-                buck2_data::SpanStartEvent {
-                    data: Some(buck2_data::span_start_event::Data::Command(
-                        buck2_data::CommandStart {
-                            metadata: command,
-                            data: Some(buck2_data::command_start::Data::Build(
-                                buck2_data::BuildCommandStart {},
-                            )),
-                            ..Default::default()
-                        },
-                    )),
-                },
-            ));
-            let events = converter.convert(1, &event);
-            let build_metadata = events
-                .iter()
-                .find_map(|event| match event.payload.as_ref() {
-                    Some(build_event::Payload::BuildMetadata(metadata)) => Some(metadata),
-                    _ => None,
-                })
-                .expect("build metadata");
-            assert_eq!(
-                build_metadata
-                    .metadata
-                    .get(BUILDBUDDY_VISIBILITY_KEY)
-                    .map(String::as_str),
-                Some("PUBLIC")
-            );
-        }
-    }
-
-    #[test]
-    fn command_start_includes_configured_build_metadata() {
-        let mut converter = BazelEventConverter::new_with_options(
-            [
-                ("PARENT_RUN_ID".to_owned(), "workflow-run".to_owned()),
-                (BUILDBUDDY_VISIBILITY_KEY.to_owned(), "PRIVATE".to_owned()),
-            ],
-            true,
-        );
+    fn convert_command_start(
+        metadata: &[(&str, &str)],
+    ) -> (Vec<bep::BuildEvent>, BTreeMap<String, String>) {
+        let mut converter = BazelEventConverter::default();
         let event = trace_event(buck2_data::buck_event::Data::SpanStart(
             buck2_data::SpanStartEvent {
                 data: Some(buck2_data::span_start_event::Data::Command(
                     buck2_data::CommandStart {
+                        cli_args: vec!["buck2".to_owned(), "build".to_owned()],
+                        metadata: metadata
+                            .iter()
+                            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                            .collect(),
                         data: Some(buck2_data::command_start::Data::Build(
                             buck2_data::BuildCommandStart {},
                         )),
@@ -9822,8 +9553,202 @@ mod tests {
                 )),
             },
         ));
-
         let events = converter.convert(1, &event);
+        let build_metadata = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::BuildMetadata(metadata)) => Some(
+                    metadata
+                        .metadata
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .expect("build metadata");
+        (events, build_metadata)
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct ReportedIdentity {
+        started: String,
+        workspace_status: Option<String>,
+        build_metadata: Option<String>,
+        invocation_build_metadata: Option<String>,
+    }
+
+    /// The user (or host) every event reports for a command whose metadata is `metadata`.
+    fn reported_identity(metadata: &[(&str, &str)], host: bool) -> ReportedIdentity {
+        let (events, build_metadata) = convert_command_start(metadata);
+        let started = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::Started(started)) => Some(if host {
+                    started.host.clone()
+                } else {
+                    started.user.clone()
+                }),
+                _ => None,
+            })
+            .expect("started event");
+        let (workspace_key, metadata_key) = if host {
+            ("BUILD_HOST", "HOST")
+        } else {
+            ("BUILD_USER", "USER")
+        };
+        let workspace_status = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::WorkspaceStatus(status)) => Some(status),
+                _ => None,
+            })
+            .expect("workspace status")
+            .item
+            .iter()
+            .find(|item| item.key == workspace_key)
+            .map(|item| item.value.clone());
+        let invocation_build_metadata =
+            build_metadata_from_invocation(&buck2_data::InvocationRecord {
+                metadata: Some(buck2_data::TypedMetadata {
+                    strings: metadata
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .remove(metadata_key);
+        ReportedIdentity {
+            started,
+            workspace_status,
+            build_metadata: build_metadata.get(metadata_key).cloned(),
+            invocation_build_metadata,
+        }
+    }
+
+    fn reported_everywhere(value: &str) -> ReportedIdentity {
+        ReportedIdentity {
+            started: value.to_owned(),
+            workspace_status: Some(value.to_owned()),
+            build_metadata: Some(value.to_owned()),
+            invocation_build_metadata: Some(value.to_owned()),
+        }
+    }
+
+    fn reported_nowhere() -> ReportedIdentity {
+        ReportedIdentity {
+            started: String::new(),
+            workspace_status: None,
+            build_metadata: None,
+            invocation_build_metadata: None,
+        }
+    }
+
+    #[test]
+    fn metadata_user_wins_over_the_os_username() {
+        assert_eq!(
+            reported_identity(&[("USER", "alice"), ("username", "runner")], false),
+            reported_everywhere("alice")
+        );
+        assert_eq!(
+            reported_identity(&[("BUILD_USER", "alice"), ("username", "runner")], false),
+            reported_everywhere("alice")
+        );
+    }
+
+    #[test]
+    fn the_os_username_is_reported_as_the_user() {
+        assert_eq!(
+            reported_identity(&[("username", "runner")], false),
+            reported_everywhere("runner")
+        );
+    }
+
+    #[test]
+    fn no_user_in_the_metadata_reports_no_user() {
+        assert_eq!(reported_identity(&[], false), reported_nowhere());
+        assert_eq!(
+            reported_identity(&[("username", "")], false),
+            reported_nowhere()
+        );
+    }
+
+    #[test]
+    fn metadata_host_wins_over_the_detected_hostname() {
+        assert_eq!(
+            reported_identity(&[("HOST", "ci-box"), ("hostname", "runner-42")], true),
+            reported_everywhere("ci-box")
+        );
+    }
+
+    #[test]
+    fn the_detected_hostname_is_reported_as_the_host() {
+        assert_eq!(
+            reported_identity(&[("hostname", "runner-42")], true),
+            reported_everywhere("runner-42")
+        );
+    }
+
+    #[test]
+    fn no_host_in_the_metadata_reports_no_host() {
+        assert_eq!(reported_identity(&[], true), reported_nowhere());
+    }
+
+    #[test]
+    fn command_line_has_no_client_env_options() {
+        let (events, _) = convert_command_start(&[
+            ("USER", "alice"),
+            ("HOST", "workstation"),
+            ("REPO_URL", "https://example.com/repo.git"),
+        ]);
+        let command_lines = events
+            .iter()
+            .filter_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::StructuredCommandLine(command_line)) => {
+                    Some(command_line)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(!command_lines.is_empty());
+        for command_line in command_lines {
+            for section in &command_line.sections {
+                if let Some(cl::command_line_section::SectionType::OptionList(options)) =
+                    section.section_type.as_ref()
+                {
+                    assert!(
+                        !options
+                            .option
+                            .iter()
+                            .any(|option| option.option_name == "client_env"),
+                        "{:?}",
+                        options.option
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn buck2_metadata_keys_pass_through_to_build_metadata() {
+        let configured = [
+            ("TAG_team", "builds"),
+            ("ROLE", "CI"),
+            ("BRANCH_NAME", "main"),
+            ("REPO_URL", "https://example.com/repo.git"),
+            ("PARENT_RUN_ID", "workflow-run"),
+            (BUILDBUDDY_VISIBILITY_KEY, "PUBLIC"),
+        ];
+        let (events, build_metadata) = convert_command_start(&configured);
+        for (key, value) in configured {
+            assert_eq!(
+                build_metadata.get(key).map(String::as_str),
+                Some(value),
+                "{key}"
+            );
+        }
         let started_index = events
             .iter()
             .position(|event| matches!(event.payload, Some(build_event::Payload::Started(_))))
@@ -9839,27 +9764,12 @@ mod tests {
                 .iter()
                 .any(|child| child == &build_metadata_id())
         );
-        let build_metadata = events
-            .iter()
-            .find_map(|event| match event.payload.as_ref() {
-                Some(build_event::Payload::BuildMetadata(metadata)) => Some(metadata),
-                _ => None,
-            })
-            .expect("build metadata");
-        assert_eq!(
-            build_metadata
-                .metadata
-                .get("PARENT_RUN_ID")
-                .map(String::as_str),
-            Some("workflow-run")
-        );
-        assert_eq!(
-            build_metadata
-                .metadata
-                .get(BUILDBUDDY_VISIBILITY_KEY)
-                .map(String::as_str),
-            Some("PRIVATE")
-        );
+    }
+
+    #[test]
+    fn no_role_without_one_in_the_metadata() {
+        let (_, build_metadata) = convert_command_start(&[("username", "alice")]);
+        assert_eq!(build_metadata.get("ROLE"), None);
     }
 
     #[test]
@@ -10415,152 +10325,6 @@ mod tests {
             .expect("PatternExpanded event");
         assert!(expanded.children.contains(&qualified_target_id));
         assert!(!expanded.children.contains(&unqualified_target_id));
-    }
-
-    #[test]
-    fn test_command_exact_patterns_expand_with_root_cell_metadata() {
-        let mut converter = BazelEventConverter::new_with_options(
-            [("ROOT_CELL".to_owned(), "gh_facebook_buck2".to_owned())],
-            false,
-        );
-        let pattern_id = pattern_expanded_id(vec!["//pkg:main".to_owned()]);
-        let qualified_target_id = target_configured_id("@gh_facebook_buck2//pkg:main".to_owned());
-        let unqualified_target_id = target_configured_id("//pkg:main".to_owned());
-
-        converter.convert(
-            1,
-            &trace_event(buck2_data::buck_event::Data::SpanStart(
-                buck2_data::SpanStartEvent {
-                    data: Some(buck2_data::span_start_event::Data::Command(
-                        buck2_data::CommandStart {
-                            cli_args: vec![
-                                "buck2".to_owned(),
-                                "test".to_owned(),
-                                "//pkg:main".to_owned(),
-                            ],
-                            data: Some(buck2_data::command_start::Data::Test(
-                                buck2_data::TestCommandStart {},
-                            )),
-                            ..Default::default()
-                        },
-                    )),
-                },
-            )),
-        );
-
-        let end_events = converter.convert(
-            2,
-            &trace_event(buck2_data::buck_event::Data::SpanEnd(
-                buck2_data::SpanEndEvent {
-                    data: Some(buck2_data::span_end_event::Data::Command(
-                        buck2_data::CommandEnd {
-                            data: Some(buck2_data::command_end::Data::Test(
-                                buck2_data::TestCommandEnd::default(),
-                            )),
-                            is_success: true,
-                            build_result: Some(buck2_data::BuildResult {
-                                build_completed: true,
-                            }),
-                        },
-                    )),
-                    ..Default::default()
-                },
-            )),
-        );
-
-        let expanded = end_events
-            .iter()
-            .find(|event| event.id.as_ref() == Some(&pattern_id))
-            .expect("PatternExpanded event");
-        assert!(expanded.children.contains(&qualified_target_id));
-        assert!(!expanded.children.contains(&unqualified_target_id));
-    }
-
-    #[test]
-    fn test_command_root_cell_patterns_prefer_requested_targets() {
-        let mut converter = BazelEventConverter::new_with_options(
-            [("ROOT_CELL".to_owned(), "gh_facebook_buck2".to_owned())],
-            false,
-        );
-        let pattern_id = pattern_expanded_id(vec!["//app/buck2_core:soft_error".to_owned()]);
-        let requested_target_id =
-            target_configured_id("@gh_facebook_buck2//app/buck2_core:soft_error".to_owned());
-        let unrelated_target = buck2_data::ConfiguredTargetLabel {
-            label: Some(buck2_data::TargetLabel {
-                package: "@buildbuddy_toolchains//".to_owned(),
-                name: "empty_dex".to_owned(),
-            }),
-            configuration: Some(buck2_data::Configuration {
-                full_name: "cfg".to_owned(),
-            }),
-            execution_configuration: None,
-        };
-        let unrelated_target_id =
-            target_configured_id("@buildbuddy_toolchains//:empty_dex".to_owned());
-
-        converter.convert(
-            1,
-            &trace_event(buck2_data::buck_event::Data::SpanStart(
-                buck2_data::SpanStartEvent {
-                    data: Some(buck2_data::span_start_event::Data::Command(
-                        buck2_data::CommandStart {
-                            cli_args: vec![
-                                "buck2".to_owned(),
-                                "test".to_owned(),
-                                "//app/buck2_core:soft_error".to_owned(),
-                            ],
-                            data: Some(buck2_data::command_start::Data::Test(
-                                buck2_data::TestCommandStart {},
-                            )),
-                            ..Default::default()
-                        },
-                    )),
-                },
-            )),
-        );
-
-        converter.convert(
-            2,
-            &trace_event(buck2_data::buck_event::Data::SpanStart(
-                buck2_data::SpanStartEvent {
-                    data: Some(buck2_data::span_start_event::Data::Analysis(
-                        buck2_data::AnalysisStart {
-                            target: Some(buck2_data::analysis_start::Target::StandardTarget(
-                                unrelated_target,
-                            )),
-                            rule: "genrule".to_owned(),
-                        },
-                    )),
-                },
-            )),
-        );
-
-        let end_events = converter.convert(
-            3,
-            &trace_event(buck2_data::buck_event::Data::SpanEnd(
-                buck2_data::SpanEndEvent {
-                    data: Some(buck2_data::span_end_event::Data::Command(
-                        buck2_data::CommandEnd {
-                            data: Some(buck2_data::command_end::Data::Test(
-                                buck2_data::TestCommandEnd::default(),
-                            )),
-                            is_success: true,
-                            build_result: Some(buck2_data::BuildResult {
-                                build_completed: true,
-                            }),
-                        },
-                    )),
-                    ..Default::default()
-                },
-            )),
-        );
-
-        let expanded = end_events
-            .iter()
-            .find(|event| event.id.as_ref() == Some(&pattern_id))
-            .expect("PatternExpanded event");
-        assert!(expanded.children.contains(&requested_target_id));
-        assert!(!expanded.children.contains(&unrelated_target_id));
     }
 
     #[test]
@@ -14210,7 +13974,6 @@ mod tests {
         let event = canonical_structured_command_line_event_from_args(
             &args,
             "build",
-            Vec::new(),
             BesRemoteServices {
                 remote_cache: true,
                 remote_executor: true,
