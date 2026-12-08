@@ -4588,6 +4588,37 @@ fn invocation_record_emits_version_control_metadata() {
 }
 
 #[test]
+fn invocation_record_emits_git_revision_as_commit_sha() {
+    let mut converter = BazelEventConverter::default();
+    let events = converter.convert(
+        1,
+        &trace_event(buck2_data::buck_event::Data::Record(
+            buck2_data::RecordEvent {
+                data: Some(buck2_data::record_event::Data::InvocationRecord(Box::new(
+                    buck2_data::InvocationRecord {
+                        outcome: Some(buck2_data::InvocationOutcome::Success as i32),
+                        git_revision: Some("0123456789abcdef".to_owned()),
+                        ..Default::default()
+                    },
+                ))),
+            },
+        )),
+    );
+
+    let metadata = events
+        .iter()
+        .find_map(|event| match event.payload.as_ref() {
+            Some(build_event::Payload::BuildMetadata(metadata)) => Some(metadata),
+            _ => None,
+        })
+        .expect("build metadata");
+    assert_eq!(
+        metadata.metadata.get("COMMIT_SHA").map(String::as_str),
+        Some("0123456789abcdef")
+    );
+}
+
+#[test]
 fn non_command_event_synthesizes_started() {
     let mut converter = BazelEventConverter::default();
     let event = trace_event(buck2_data::buck_event::Data::Instant(

@@ -4293,7 +4293,7 @@ fn build_metadata_from_invocation(
     if let Some(version_control_revision) = record.version_control_revision.as_ref() {
         add_version_control_metadata(&mut metadata, version_control_revision);
     }
-    if let Some(revision) = record.hg_revision.as_ref()
+    if let Some(revision) = record.hg_revision.as_ref().or(record.git_revision.as_ref())
         && !revision.is_empty()
     {
         metadata.insert("COMMIT_SHA".to_owned(), revision.clone());
@@ -4350,7 +4350,10 @@ fn add_version_control_metadata(
     metadata: &mut BTreeMap<String, String>,
     revision: &buck2_data::VersionControlRevision,
 ) {
-    if let Some(revision) = revision.hg_revision.as_ref()
+    if let Some(revision) = revision
+        .hg_revision
+        .as_ref()
+        .or(revision.git_revision.as_ref())
         && !revision.is_empty()
     {
         metadata.insert("COMMIT_SHA".to_owned(), revision.clone());
