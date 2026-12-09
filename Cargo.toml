@@ -291,7 +291,6 @@ buck2_env = { path = "app/buck2_env" }
 buck2_error = { path = "app/buck2_error" }
 buck2_error_derive = { path = "app/buck2_error_derive" }
 buck2_errorformat = { path = "app/buck2_errorformat" }
-buck2_bes = { path = "app/buck2_bes" }
 buck2_event_forwarding = { path = "app/buck2_event_forwarding" }
 buck2_event_log = { path = "app/buck2_event_log" }
 buck2_event_log_format = { path = "app/buck2_event_log_format" }
