@@ -193,6 +193,7 @@ pub async fn run_internal_test(
                             duration: Some(result.execution_time),
                             details: format_execution_output(&result.stdout, &result.stderr),
                             max_memory_used_bytes: result.max_memory_used_bytes,
+                            start_time: Some(result.start_time),
                         };
                         orchestrator
                             .report_test_result(test_result)
@@ -236,6 +237,7 @@ pub async fn run_internal_test(
                         duration: Some(result.execution_time),
                         details: format_execution_output(&result.stdout, &result.stderr),
                         max_memory_used_bytes: result.max_memory_used_bytes,
+                        start_time: Some(result.start_time),
                     };
                     orchestrator
                         .report_test_result(test_result)
@@ -251,6 +253,7 @@ pub async fn run_internal_test(
                             duration: res.duration,
                             details: res.details.unwrap_or_default(),
                             max_memory_used_bytes: result.max_memory_used_bytes,
+                            start_time: Some(result.start_time),
                         };
                         orchestrator
                             .report_test_result(test_result)
@@ -268,6 +271,7 @@ pub async fn run_internal_test(
                     duration: None,
                     details: String::new(),
                     max_memory_used_bytes: None,
+                    start_time: None,
                 };
                 orchestrator
                     .report_test_result(test_result)
@@ -283,6 +287,7 @@ pub async fn run_internal_test(
                     duration: None,
                     details: String::new(),
                     max_memory_used_bytes: None,
+                    start_time: None,
                 };
                 orchestrator
                     .report_test_result(test_result)

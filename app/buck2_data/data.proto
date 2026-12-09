@@ -1980,6 +1980,9 @@ message TestResult {
   string details = 8; // Required
   ConfiguredTargetLabel target_label = 9;
   optional uint64 max_memory_used_bytes = 10;
+  // Wall-clock (realtime, not monotonic) time the test started, read on the
+  // machine that ran it. For a remote run that clock can differ from buck2's.
+  optional google.protobuf.Timestamp start_time = 11;
 }
 
 // At the beginning of discovery, the test orchestrator will advertise

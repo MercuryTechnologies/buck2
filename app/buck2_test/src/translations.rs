@@ -65,6 +65,7 @@ pub(crate) fn convert_test_result(
         details,
         target: test_target,
         max_memory_used_bytes,
+        start_time,
     } = test_result;
 
     let test_target = session.get(test_target)?;
@@ -77,6 +78,7 @@ pub(crate) fn convert_test_result(
         details,
         target_label: Some(test_target.target().as_proto()),
         max_memory_used_bytes,
+        start_time: start_time.map(prost_types::Timestamp::from),
     })
 }
 

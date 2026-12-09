@@ -95,6 +95,9 @@ message TestResult {
   google.protobuf.Duration duration = 7; // Optional
   string details = 8; // Required
   optional uint64 max_memory_used_bytes = 9;
+  // When the test started, by the wall clock (realtime, not monotonic) of the
+  // machine it ran on, which for a remote run is not buck2's.
+  google.protobuf.Duration start_time = 10; // Duration since the epoch; optional
 }
 
 message ReportTestResultRequest {

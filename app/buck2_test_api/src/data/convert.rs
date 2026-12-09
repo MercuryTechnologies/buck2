@@ -398,12 +398,22 @@ impl TryFrom<buck2_test_proto::TestResult> for TestResult {
             duration,
             details,
             max_memory_used_bytes,
+            start_time,
         } = s;
 
         let duration = duration
             .map(convert::to_std_duration)
             .transpose()
             .buck_error_context("For `duration`")?;
+        let start_time = start_time
+            .map(|t| {
+                let since_epoch = convert::to_std_duration(t)?;
+                SystemTime::UNIX_EPOCH
+                    .checked_add(since_epoch)
+                    .internal_error("`start_time` out of range")
+            })
+            .transpose()
+            .buck_error_context("For `start_time`")?;
 
         Ok(Self {
             target: target
@@ -416,6 +426,7 @@ impl TryFrom<buck2_test_proto::TestResult> for TestResult {
             duration,
             max_memory_used_bytes,
             details,
+            start_time,
         })
     }
 }
@@ -441,6 +452,14 @@ impl TryInto<buck2_test_proto::TestResult> for TestResult {
             msg: self.msg.map(|msg| OptionalMsg { msg }),
             duration: self.duration.map(|d| d.try_into()).transpose()?,
             max_memory_used_bytes: self.max_memory_used_bytes,
+            start_time: self
+                .start_time
+                .map(|t| {
+                    t.duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .try_into()
+                })
+                .transpose()?,
         })
     }
 }

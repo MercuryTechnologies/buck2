@@ -125,6 +125,10 @@ pub struct TestResult {
     pub max_memory_used_bytes: Option<u64>,
     // the output of the test execution (combining stdout and stderr)
     pub details: String,
+    /// When the test started, by the wall clock (realtime, not monotonic) of the machine it ran
+    /// on. For a remote run that is not buck2's clock, so it is only as comparable with buck2's
+    /// own timestamps as the two machines' clocks agree.
+    pub start_time: Option<SystemTime>,
 }
 
 /// different possible test results

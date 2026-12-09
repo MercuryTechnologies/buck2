@@ -89,6 +89,8 @@ struct TestCaseState {
     duration: Option<prost_types::Duration>,
     details: String,
     message: Option<String>,
+    /// By the wall clock of the machine the test ran on.
+    start_time: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2586,6 +2588,7 @@ impl BazelEventConverter {
             duration: result.duration,
             details: result.details.clone(),
             message: result.msg.as_ref().map(|message| message.msg.clone()),
+            start_time: result.start_time,
         });
     }
 
@@ -7352,14 +7355,17 @@ fn test_xml_contents(cases: &[TestCaseState], status: i32) -> String {
         .filter(|case| test_status(case.status) != bep::TestStatus::Passed as i32)
         .count();
     let mut xml = format!(
-        r#"<testsuite tests="{}" failures="{}" errors="0" skipped="{}">"#,
+        r#"<testsuite tests="{}" failures="{}" errors="0" skipped="{}"{}>"#,
         cases.len(),
         failures,
         if status == bep::TestStatus::Incomplete as i32 {
             failures
         } else {
             0
-        }
+        },
+        junit_suite_timestamp(cases)
+            .map(|timestamp| format!(r#" timestamp="{timestamp}""#))
+            .unwrap_or_default()
     );
     for case in cases {
         xml.push_str(&format!(
@@ -7379,6 +7385,18 @@ fn test_xml_contents(cases: &[TestCaseState], status: i32) -> String {
     }
     xml.push_str("</testsuite>");
     xml
+}
+
+/// When the earliest case started, as JUnit's `testsuite` `timestamp` wants it: an ISO 8601
+/// date and time to the second, without a time zone. It is UTC. JUnit has no timestamp for a
+/// single `testcase`.
+fn junit_suite_timestamp(cases: &[TestCaseState]) -> Option<String> {
+    let earliest = cases
+        .iter()
+        .filter_map(|case| case.start_time.as_ref())
+        .min_by_key(|t| (t.seconds, t.nanos))?;
+    let date = DateTime::<Utc>::from_timestamp(earliest.seconds, 0)?;
+    Some(date.format("%Y-%m-%dT%H:%M:%S").to_string())
 }
 
 fn xml_escape(value: &str) -> String {
@@ -14239,5 +14257,42 @@ mod tests {
         }
         let options = canonical_options(&events);
         assert_eq!(options["remote_cache"], RE_CLIENT_OPTION_VALUE);
+    }
+
+    #[test]
+    fn test_xml_suite_is_stamped_with_its_earliest_case() {
+        let case = |name: &str, start_time: Option<Timestamp>| TestCaseState {
+            name: name.to_owned(),
+            status: buck2_data::TestStatus::Pass as i32,
+            duration: None,
+            details: String::new(),
+            message: None,
+            start_time,
+        };
+        let at = |seconds| {
+            Some(Timestamp {
+                seconds,
+                nanos: 500_000_000,
+            })
+        };
+        let passed = bep::TestStatus::Passed as i32;
+
+        let xml = test_xml_contents(
+            &[
+                case("late", at(1_765_238_460)),
+                case("untimed", None),
+                case("early", at(1_765_238_400)),
+            ],
+            passed,
+        );
+        assert!(
+            xml.starts_with(
+                r#"<testsuite tests="3" failures="0" errors="0" skipped="0" timestamp="2025-12-09T00:00:00">"#
+            ),
+            "{xml}"
+        );
+
+        let xml = test_xml_contents(&[case("untimed", None)], passed);
+        assert!(!xml.contains("timestamp="), "{xml}");
     }
 }
