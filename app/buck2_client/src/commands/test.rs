@@ -35,6 +35,7 @@ use buck2_client_ctx::path_arg::PathArg;
 use buck2_client_ctx::streaming::StreamingCommand;
 use buck2_client_ctx::subscribers::superconsole::test::TestCounterColumn;
 use buck2_client_ctx::subscribers::superconsole::test::span_from_build_failure_count;
+use buck2_client_ctx::subscribers::test_output_filter::TestOutputMode;
 use buck2_error::BuckErrorContext;
 use buck2_error::BuckErrorOptionContext;
 use buck2_error::ExitCode;
@@ -46,16 +47,6 @@ use superconsole::Span;
 
 use crate::commands::build::print_buck_ui;
 use crate::commands::build::print_build_result;
-
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-pub enum TestOutputMode {
-    /// Only show output from tests that failed
-    Errors,
-    /// Show output from all tests, passing and failing
-    All,
-    /// Show no output, only the summary
-    None,
-}
 
 fn forward_output_to_path(
     output: &str,
@@ -507,6 +498,10 @@ impl StreamingCommand for TestCommand {
 
     fn console_opts(&self) -> &CommonConsoleOptions {
         &self.common_opts.console_opts
+    }
+
+    fn console_test_output(&self) -> TestOutputMode {
+        self.test_output
     }
 
     fn event_log_opts(&self) -> &CommonEventLogOptions {

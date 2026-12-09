@@ -907,7 +907,6 @@ async fn test_targets(
                     test_status_sender,
                     CancellationContext::never_cancelled(), // sending the orchestrator directly to be spawned by make_server, which never calls it.
                     internal_runner_config.clone(),
-                    test_output_mode,
                 )
                 .await
                 .buck_error_context("Failed to create a BuckTestOrchestrator")?;
@@ -938,7 +937,6 @@ async fn test_targets(
                         build_run_info,
                         build_start,
                         graph_properties,
-                        test_output_mode,
                     },
                     streaming_build_result_tx,
                 );
@@ -1111,7 +1109,7 @@ enum TestDriverTask {
     RecordErrors { events: Vec<BuildEvent> },
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Dupe)]
 struct TestDriverState<'a, 'e> {
     ctx: &'a DiceTransaction,
     label_filtering: &'a Arc<TestLabelFiltering>,
@@ -1131,7 +1129,6 @@ struct TestDriverState<'a, 'e> {
     build_run_info: bool,
     build_start: Instant,
     graph_properties: GraphPropertiesOptions,
-    test_output_mode: TestOutputMode,
 }
 
 type DriverWorkResult = ControlFlow<Vec<BuildEvent>, Vec<TestDriverTask>>;
@@ -1841,7 +1838,6 @@ async fn test_target<'a, 'e>(
                         driver_state.internal_test_status_sender.clone(),
                         CancellationContext::never_cancelled(),
                         driver_state.internal_runner_config.clone(),
-                        driver_state.test_output_mode,
                     )
                     .await
                     .buck_error_context("Failed to create internal BuckTestOrchestrator")?;
