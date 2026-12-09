@@ -89,6 +89,10 @@ use tonic::metadata;
 use tonic::metadata::MetadataKey;
 use tonic::metadata::MetadataValue;
 use tonic::service::Interceptor;
+use tonic_types::ErrorDetail;
+use tonic_types::PreconditionFailure;
+use tonic_types::RetryInfo;
+use tonic_types::RpcStatusExt;
 
 use crate::digest::ServerFunctions;
 use crate::error::*;
@@ -130,32 +134,6 @@ fn tstatus_ok() -> TStatus {
     }
 }
 
-#[derive(Clone, PartialEq, ::prost::Message)]
-struct RetryInfoDetail {
-    #[prost(message, optional, tag = "1")]
-    retry_delay: Option<::prost_types::Duration>,
-}
-
-#[derive(Clone, PartialEq, ::prost::Message)]
-struct PreconditionFailureDetail {
-    #[prost(message, repeated, tag = "1")]
-    violations: Vec<PreconditionFailureViolation>,
-}
-
-#[derive(Clone, PartialEq, ::prost::Message)]
-struct PreconditionFailureViolation {
-    #[prost(string, tag = "1")]
-    r#type: String,
-    #[prost(string, tag = "2")]
-    subject: String,
-    #[prost(string, tag = "3")]
-    description: String,
-}
-
-const RETRY_INFO_TYPE_URL: &str = "type.googleapis.com/google.rpc.RetryInfo";
-const PRECONDITION_FAILURE_TYPE_URL: &str = "type.googleapis.com/google.rpc.PreconditionFailure";
-const QUOTA_FAILURE_TYPE_URL: &str = "type.googleapis.com/google.rpc.QuotaFailure";
-
 fn check_status(status: Status) -> Result<(), REClientError> {
     if status.code == 0 {
         return Ok(());
@@ -164,52 +142,30 @@ fn check_status(status: Status) -> Result<(), REClientError> {
     Err(re_client_error_from_rpc_status(&status))
 }
 
-fn grpc_duration_to_duration(duration: &::prost_types::Duration) -> Option<Duration> {
-    if duration.seconds < 0 || duration.nanos < 0 {
-        return None;
+fn error_details(status: &Status) -> Vec<ErrorDetail> {
+    tonic_types::Status {
+        code: status.code,
+        message: String::new(),
+        details: status.details.clone(),
     }
-
-    Some(Duration::new(
-        u64::try_from(duration.seconds).ok()?,
-        u32::try_from(duration.nanos).ok()?,
-    ))
+    .get_error_details_vec()
 }
 
 fn retry_delay_from_rpc_status(status: &Status) -> Option<Duration> {
-    status.details.iter().find_map(|detail| {
-        if detail.type_url != RETRY_INFO_TYPE_URL {
-            return None;
-        }
-
-        let retry_info = RetryInfoDetail::decode(detail.value.as_slice()).ok()?;
-        retry_info
-            .retry_delay
-            .as_ref()
-            .and_then(grpc_duration_to_duration)
-    })
-}
-
-fn precondition_failures(status: &Status) -> impl Iterator<Item = PreconditionFailureDetail> + '_ {
-    status.details.iter().filter_map(|detail| {
-        if detail.type_url != PRECONDITION_FAILURE_TYPE_URL {
-            return None;
-        }
-
-        PreconditionFailureDetail::decode(detail.value.as_slice()).ok()
-    })
-}
-
-/// A server that runs out of a quota says which in a `QuotaFailure` detail, see
-/// <https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto>.
-fn has_quota_failure(status: &Status) -> bool {
-    status
-        .details
-        .iter()
-        .any(|detail| detail.type_url == QUOTA_FAILURE_TYPE_URL)
+    error_details(status)
+        .into_iter()
+        .find_map(|detail| match detail {
+            ErrorDetail::RetryInfo(info) => info.retry_delay,
+            _ => None,
+        })
 }
 
 fn group_for_rpc_status(status: &Status) -> TCodeReasonGroup {
-    if status.code == Code::ResourceExhausted as i32 && has_quota_failure(status) {
+    if status.code == Code::ResourceExhausted as i32
+        && error_details(status)
+            .iter()
+            .any(|detail| matches!(detail, ErrorDetail::QuotaFailure(_)))
+    {
         TCodeReasonGroup::USER_QUOTA
     } else {
         TCodeReasonGroup::UNKNOWN
@@ -225,7 +181,10 @@ fn format_rpc_status_message(status: &Status) -> String {
         ));
     }
 
-    for failure in precondition_failures(status) {
+    for detail in error_details(status) {
+        let ErrorDetail::PreconditionFailure(failure) = detail else {
+            continue;
+        };
         for violation in failure.violations {
             details.push(format!(
                 "PreconditionFailure(type={}, subject={}, description={})",
@@ -235,8 +194,8 @@ fn format_rpc_status_message(status: &Status) -> String {
     }
 
     for detail in &status.details {
-        if detail.type_url != RETRY_INFO_TYPE_URL
-            && detail.type_url != PRECONDITION_FAILURE_TYPE_URL
+        if detail.type_url != RetryInfo::TYPE_URL
+            && detail.type_url != PreconditionFailure::TYPE_URL
         {
             details.push(format!("detail_type={}", detail.type_url));
         }
@@ -3001,6 +2960,8 @@ mod tests {
     use futures::FutureExt;
     use re_grpc_proto::build::bazel::remote::execution::v2::batch_read_blobs_response;
     use re_grpc_proto::build::bazel::remote::execution::v2::batch_update_blobs_response;
+    use tonic_types::ErrorDetails;
+    use tonic_types::StatusExt;
 
     use super::*;
 
@@ -4865,29 +4826,11 @@ mod tests {
     }
 
     fn retry_info_tonic_status(code: tonic::Code, retry_delay: Duration) -> tonic::Status {
-        let mut retry_info = Vec::new();
-        RetryInfoDetail {
-            retry_delay: Some(prost_types::Duration {
-                seconds: retry_delay.as_secs() as i64,
-                nanos: retry_delay.subsec_nanos() as i32,
-            }),
-        }
-        .encode(&mut retry_info)
-        .unwrap();
-
-        let mut details = Vec::new();
-        Status {
-            code: tcode_from_grpc_code(code).0,
-            message: "retry later".to_owned(),
-            details: vec![prost_types::Any {
-                type_url: RETRY_INFO_TYPE_URL.to_owned(),
-                value: retry_info,
-            }],
-        }
-        .encode(&mut details)
-        .unwrap();
-
-        tonic::Status::with_details(code, "retry later", details.into())
+        tonic::Status::with_error_details(
+            code,
+            "retry later",
+            ErrorDetails::with_retry_info(Some(retry_delay)),
+        )
     }
 
     #[tokio::test]

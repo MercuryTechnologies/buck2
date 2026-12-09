@@ -564,6 +564,7 @@ toml = { version = "1.2.1", features = ["preserve_order"] }
 tonic = { version = "0.14.9", features = ["codegen", "gzip", "tls-native-roots", "tls-ring", "tls-webpki-roots", "transport"] }
 tonic-prost = "0.14.9"
 tonic-prost-build = "0.14.9"
+tonic-types = "0.14.9"
 tower = { version = "0.5.3", features = ["util"] }
 tower-layer = "0.3.3"
 tower-lsp-server = "0.22.1"

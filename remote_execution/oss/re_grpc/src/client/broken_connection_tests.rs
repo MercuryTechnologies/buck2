@@ -23,6 +23,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tonic::transport::Endpoint;
+use tonic_types::ErrorDetails;
+use tonic_types::StatusExt;
 
 use super::*;
 
@@ -251,25 +253,16 @@ async fn test_a_status_from_the_server_leaves_the_connection() {
     assert!(is_retryable_grpc_error(&err));
 }
 
-fn exhausted(details: Vec<::prost_types::Any>) -> tonic::Status {
-    let rpc_status = Status {
-        code: tonic::Code::ResourceExhausted as i32,
-        message: "out of quota".to_owned(),
-        details,
-    };
-    tonic::Status::with_details(
-        tonic::Code::ResourceExhausted,
-        "out of quota",
-        rpc_status.encode_to_vec().into(),
-    )
+fn exhausted(details: ErrorDetails) -> tonic::Status {
+    tonic::Status::with_error_details(tonic::Code::ResourceExhausted, "out of quota", details)
 }
 
 #[test]
 fn test_a_quota_failure_detail_makes_a_quota_error() {
-    let status = exhausted(vec![::prost_types::Any {
-        type_url: QUOTA_FAILURE_TYPE_URL.to_owned(),
-        value: Vec::new(),
-    }]);
+    let status = exhausted(ErrorDetails::with_quota_failure_violation(
+        "project:buck2",
+        "too many concurrent actions",
+    ));
     assert_eq!(
         re_client_error_from_tonic_status(&status).group,
         TCodeReasonGroup::USER_QUOTA
@@ -279,7 +272,7 @@ fn test_a_quota_failure_detail_makes_a_quota_error() {
 #[test]
 fn test_a_message_alone_makes_no_quota_error() {
     for status in [
-        exhausted(Vec::new()),
+        exhausted(ErrorDetails::new()),
         tonic::Status::resource_exhausted("out of quota"),
     ] {
         assert_eq!(
