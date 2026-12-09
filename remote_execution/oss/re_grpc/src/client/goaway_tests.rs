@@ -15,6 +15,7 @@
 //! `REClient::upload`.
 
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use prost::bytes::Bytes;
@@ -37,6 +38,10 @@ use crate::digest::DigestFunctions;
 /// How much request body the transport buffers to send a request again.
 const REPLAY_BUFFER_SIZE: usize = 256 * 1024;
 
+/// How long a test waits for a call before it calls the call hung. The calls
+/// take milliseconds.
+const HANG: Duration = Duration::from_secs(10);
+
 const BATCH_UPDATE_BLOBS: &str =
     "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs";
 const BATCH_READ_BLOBS: &str =
@@ -51,28 +56,43 @@ const FIND_MISSING_BLOBS: &str =
 const GET_ACTION_RESULT: &str = "/build.bazel.remote.execution.v2.ActionCache/GetActionResult";
 const OPERATION: &str = "operations/action-1";
 
-/// A server that takes more than `REPLAY_BUFFER_SIZE` of the first request's
-/// body and then sends GOAWAY with last stream ID 0 and NO_ERROR, so the
-/// request was not processed. Connections opened after that serve the
-/// requests `REClient` sends.
+/// A fault-injection server that takes more than `REPLAY_BUFFER_SIZE` of the
+/// first request's body and then sends GOAWAY with last stream ID 0 and
+/// NO_ERROR, indicating that the request was not processed. Connections opened
+/// after that serve the requests `REClient` sends.
 struct GoawayServer {
     channel: Channel,
     /// The server's address, for `REClientBuilder`.
     address: String,
     goaway_sent: Arc<AtomicBool>,
+    /// How many requests the server refused.
+    refused: Arc<AtomicUsize>,
     /// Method and blob bytes of each request served after the GOAWAY.
     served: Arc<Mutex<Vec<(String, usize)>>>,
 }
 
 impl GoawayServer {
     async fn start() -> Self {
-        Self::start_with(FirstRequest::Refuse(REPLAY_BUFFER_SIZE), false).await
+        Self::start_with(
+            FirstRequest::Refuse {
+                after: REPLAY_BUFFER_SIZE,
+                times: 1,
+            },
+            false,
+        )
+        .await
     }
 
     /// Refuses the first request once any of its body arrives, so even a
     /// small request is sent in full before the GOAWAY.
     async fn refusing_first_request() -> Self {
-        Self::start_with(FirstRequest::Refuse(0), false).await
+        Self::refusing_requests(1).await
+    }
+
+    /// Refuses the first `times` requests, each on its own connection, like
+    /// `refusing_first_request`.
+    async fn refusing_requests(times: usize) -> Self {
+        Self::start_with(FirstRequest::Refuse { after: 0, times }, false).await
     }
 
     /// Refuses nothing. `Execute` reports a named operation that is still
@@ -86,24 +106,27 @@ impl GoawayServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let goaway_sent = Arc::new(AtomicBool::new(false));
+        let refused = Arc::new(AtomicUsize::new(0));
         let served = Arc::new(Mutex::new(Vec::new()));
         tokio::spawn({
             let goaway_sent = goaway_sent.clone();
+            let refused = refused.clone();
             let served = served.clone();
             async move {
                 loop {
                     let (tcp, _) = listener.accept().await.unwrap();
                     match first {
-                        // Keep refusing until a request was refused: a connection
-                        // can send none, like the one `REClientBuilder` opens to
-                        // query capabilities.
-                        FirstRequest::Refuse(refuse_after)
-                            if !goaway_sent.load(Ordering::SeqCst) =>
+                        // Keep refusing until enough requests were refused: a
+                        // connection can send none, like the one
+                        // `REClientBuilder` opens to query capabilities.
+                        FirstRequest::Refuse { after, times }
+                            if refused.load(Ordering::SeqCst) < times =>
                         {
                             tokio::spawn(reject_first_request(
                                 tcp,
-                                refuse_after,
+                                after,
                                 goaway_sent.clone(),
+                                refused.clone(),
                             ));
                         }
                         _ => {
@@ -120,6 +143,7 @@ impl GoawayServer {
             channel,
             address: format!("grpc://{addr}"),
             goaway_sent,
+            refused,
             served,
         }
     }
@@ -131,8 +155,9 @@ impl GoawayServer {
 
 #[derive(Clone, Copy)]
 enum FirstRequest {
-    /// Refused with a GOAWAY once more than this many bytes of its body arrived.
-    Refuse(usize),
+    /// The first `times` requests are refused with a GOAWAY, each once more
+    /// than `after` bytes of its body arrived.
+    Refuse { after: usize, times: usize },
     /// Served like any other.
     Serve,
 }
@@ -144,6 +169,7 @@ async fn reject_first_request(
     mut tcp: TcpStream,
     refuse_after: usize,
     goaway_sent: Arc<AtomicBool>,
+    refused: Arc<AtomicUsize>,
 ) {
     const DATA: u8 = 0x0;
     const SETTINGS: u8 = 0x4;
@@ -190,6 +216,7 @@ async fn reject_first_request(
                 if body_received > refuse_after {
                     // Last stream ID 0 and NO_ERROR.
                     goaway_sent.store(true, Ordering::SeqCst);
+                    refused.fetch_add(1, Ordering::SeqCst);
                     write_frame(&mut tcp, GOAWAY, 0, &[0; 8]).await
                 } else {
                     Ok(())
@@ -391,7 +418,7 @@ async fn test_bytestream_read_after_goaway() -> anyhow::Result<()> {
         }
         anyhow::Ok(data)
     };
-    let data = tokio::time::timeout(Duration::from_secs(60), read).await??;
+    let data = tokio::time::timeout(HANG, read).await??;
 
     assert_eq!(data, vec![1; blob_size]);
     assert!(server.goaway_sent.load(Ordering::SeqCst));
@@ -464,11 +491,7 @@ async fn execute(
 async fn test_execute_after_goaway() -> anyhow::Result<()> {
     let server = GoawayServer::refusing_first_request().await;
 
-    let response = tokio::time::timeout(
-        Duration::from_secs(60),
-        execute(&server.channel, &server.channel),
-    )
-    .await??;
+    let response = tokio::time::timeout(HANG, execute(&server.channel, &server.channel)).await??;
 
     assert!(response.execute_response.is_some());
     assert!(server.goaway_sent.load(Ordering::SeqCst));
@@ -483,11 +506,8 @@ async fn test_wait_execution_after_goaway() -> anyhow::Result<()> {
     let executor = GoawayServer::leaving_executions_running().await;
     let resumer = GoawayServer::refusing_first_request().await;
 
-    let response = tokio::time::timeout(
-        Duration::from_secs(60),
-        execute(&executor.channel, &resumer.channel),
-    )
-    .await??;
+    let response =
+        tokio::time::timeout(HANG, execute(&executor.channel, &resumer.channel)).await??;
 
     assert!(response.execute_response.is_some());
     assert!(resumer.goaway_sent.load(Ordering::SeqCst));
@@ -533,7 +553,7 @@ where
 {
     let server = GoawayServer::refusing_first_request().await;
     let client = client(&server, &server, false).await?;
-    tokio::time::timeout(Duration::from_secs(60), call(client)).await??;
+    tokio::time::timeout(HANG, call(client)).await??;
     assert!(server.goaway_sent.load(Ordering::SeqCst));
     Ok(server.served())
 }
@@ -546,7 +566,7 @@ const LARGE_BLOB_SIZE: usize = DEFAULT_MAX_TOTAL_BATCH_SIZE + READ_CHUNK_SIZE;
 async fn test_client_capabilities_after_goaway() -> anyhow::Result<()> {
     let server = GoawayServer::refusing_first_request().await;
     let connect = client(&server, &server, true);
-    tokio::time::timeout(Duration::from_secs(60), connect).await??;
+    tokio::time::timeout(HANG, connect).await??;
     assert!(server.goaway_sent.load(Ordering::SeqCst));
     assert_eq!(server.served(), [(GET_CAPABILITIES.to_owned(), 0)]);
     Ok(())
@@ -565,6 +585,63 @@ async fn test_client_find_missing_after_goaway() -> anyhow::Result<()> {
     })
     .await?;
     assert_eq!(served, [(FIND_MISSING_BLOBS.to_owned(), 0)]);
+    Ok(())
+}
+
+/// A client whose `retries` against `server` wait at most a millisecond.
+async fn client_retrying(server: &GoawayServer, retries: usize) -> anyhow::Result<REClient> {
+    REClientBuilder::build_and_connect(
+        &Buck2OssReConfiguration {
+            engine_address: Some(server.address.clone()),
+            cas_address: Some(server.address.clone()),
+            action_cache_address: Some(server.address.clone()),
+            capabilities: Some(false),
+            retries: Some(retries),
+            retry_max_delay_ms: Some(1),
+            ..Default::default()
+        },
+        DigestFunctions::new([DigestFunction::Sha256]),
+    )
+    .await
+}
+
+async fn find_missing(client: &REClient) -> anyhow::Result<()> {
+    let request = GetDigestsTtlRequest {
+        digests: vec![ones_digest(3)],
+        ..Default::default()
+    };
+    let metadata = RemoteExecutionMetadata::default();
+    let ttl = client.get_digests_ttl(&metadata, request);
+    tokio::time::timeout(HANG, ttl).await??;
+    Ok(())
+}
+
+/// Each try of a request can be refused again, on the connection that
+/// replaced the one that refused the try before.
+#[tokio::test]
+async fn test_client_retries_a_request_refused_again() -> anyhow::Result<()> {
+    let server = GoawayServer::refusing_requests(3).await;
+    let client = client_retrying(&server, 3).await?;
+    find_missing(&client).await?;
+    assert_eq!(server.refused.load(Ordering::SeqCst), 3);
+    assert_eq!(server.served(), [(FIND_MISSING_BLOBS.to_owned(), 0)]);
+    Ok(())
+}
+
+/// A server that refuses every request makes the call fail once its retries
+/// are spent, rather than hang.
+#[tokio::test]
+async fn test_client_gives_up_on_a_server_that_refuses_every_request() -> anyhow::Result<()> {
+    let server = GoawayServer::refusing_requests(usize::MAX).await;
+    let client = client_retrying(&server, 2).await?;
+    let err = find_missing(&client)
+        .await
+        .expect_err("every request is refused");
+    assert!(is_refused_by_server(&err), "{err:?}");
+    // Each of the three tries was refused at least once: the transport may
+    // send a refused request again itself.
+    assert!(server.refused.load(Ordering::SeqCst) >= 3);
+    assert!(server.served().is_empty());
     Ok(())
 }
 
@@ -709,7 +786,7 @@ async fn test_batch_read_after_goaway() -> anyhow::Result<()> {
             async move { Ok(cas.batch_read_blobs(request).await?.into_inner()) }
         },
     );
-    let response = tokio::time::timeout(Duration::from_secs(60), read).await??;
+    let response = tokio::time::timeout(HANG, read).await??;
 
     assert_eq!(response.responses.len(), 1);
     assert_eq!(response.responses[0].data, [1, 1, 1]);
@@ -778,7 +855,7 @@ async fn test_upload_batch_after_goaway() -> anyhow::Result<()> {
         2 * blob_size,
         &server.channel,
     );
-    tokio::time::timeout(Duration::from_secs(60), upload).await??;
+    tokio::time::timeout(HANG, upload).await??;
 
     assert!(server.goaway_sent.load(Ordering::SeqCst));
     assert_eq!(
@@ -799,7 +876,7 @@ async fn test_upload_bytestream_after_goaway() -> anyhow::Result<()> {
         REPLAY_BUFFER_SIZE,
         &server.channel,
     );
-    tokio::time::timeout(Duration::from_secs(60), upload).await??;
+    tokio::time::timeout(HANG, upload).await??;
 
     assert!(server.goaway_sent.load(Ordering::SeqCst));
     assert_eq!(server.served(), [(WRITE.to_owned(), blob_size)]);
