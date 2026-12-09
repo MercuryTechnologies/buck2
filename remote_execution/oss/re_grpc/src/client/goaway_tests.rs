@@ -638,9 +638,7 @@ async fn test_client_gives_up_on_a_server_that_refuses_every_request() -> anyhow
         .await
         .expect_err("every request is refused");
     assert!(is_refused_by_server(&err), "{err:?}");
-    // Each of the three tries was refused at least once: the transport may
-    // send a refused request again itself.
-    assert!(server.refused.load(Ordering::SeqCst) >= 3);
+    assert_eq!(server.refused.load(Ordering::SeqCst), 3);
     assert!(server.served().is_empty());
     Ok(())
 }
