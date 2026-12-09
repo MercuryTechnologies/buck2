@@ -1562,7 +1562,27 @@ impl REClient {
         let uncached_action = execute_request.uncached_action.take();
         let cas_pool = self.pool.dupe();
         let cas_address = self.cas_address.clone();
-        let instance_name = self.instance_name.as_str().to_owned();
+        // The request that uploads the Action with `do_not_cache`, named as every upload to the
+        // CAS is.
+        let uncached_upload = match &uncached_action {
+            Some(uncached) => {
+                let (function, _) = self
+                    .names
+                    .by_digest_function([&uncached.action_digest], |digest| *digest)?
+                    .into_iter()
+                    .next()
+                    .expect("one blob makes one group");
+                Some(self.names.batch_update_blobs(
+                    function,
+                    vec![Request {
+                        digest: Some(tdigest_to(&uncached.action_digest)),
+                        data: uncached.action.clone(),
+                        compressor: compressor::Value::Identity as i32,
+                    }],
+                ))
+            }
+            None => None,
+        };
         let stalled_operation_timeout = self.runtime_opts.stalled_operation_timeout;
         let execute_response_timeout = self.runtime_opts.execute_response_timeout;
         let owned_metadata = metadata.clone();
@@ -1578,7 +1598,7 @@ impl REClient {
             let uncached_action = uncached_action.clone();
             let cas_pool = cas_pool.dupe();
             let cas_address = cas_address.clone();
-            let instance_name = instance_name.clone();
+            let uncached_upload = uncached_upload.clone();
 
             async move {
                 let (stalls, executed_again, reopened_unnamed) = {
@@ -1623,21 +1643,13 @@ impl REClient {
                         // BuildBuddy merges an Execute onto a pending execution by action digest;
                         // an Action with `do_not_cache` is never merged, and is uploaded only now,
                         // when it is needed.
-                        if let Some(uncached) = uncached {
+                        if let (Some(uncached), Some(upload)) = (uncached, uncached_upload.as_ref()) {
                             ContentAddressableStorageClient::new(InterceptedService::new(
                                 cas_pool.get(&cas_address).await?,
                                 interceptor.dupe(),
                             ))
                             .batch_update_blobs(with_re_metadata(
-                                BatchUpdateBlobsRequest {
-                                    instance_name: instance_name.clone(),
-                                    requests: vec![Request {
-                                        digest: Some(tdigest_to(&uncached.action_digest)),
-                                        data: uncached.action.clone(),
-                                        compressor: compressor::Value::Identity as i32,
-                                    }],
-                                    ..Default::default()
-                                },
+                                upload.clone(),
                                 &metadata,
                                 use_fbcode_metadata,
                             ))
