@@ -17,3 +17,6 @@ buck2_proto_serde = { workspace = true }
 
 [build-dependencies]
 buck2_protoc_dev = { workspace = true }
+
+[lints]
+workspace = true

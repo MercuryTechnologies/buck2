@@ -16,3 +16,6 @@ google_grpc_proto = { path = "../google_grpc_proto" }
 
 [build-dependencies]
 buck2_protoc_dev = { workspace = true }
+
+[lints]
+workspace = true
