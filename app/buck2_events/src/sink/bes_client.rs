@@ -114,7 +114,6 @@ pub struct BesConfig {
     pub bes_backend: Option<String>,
     pub bes_headers: Vec<(String, String)>,
     pub bes_tls: BesTls,
-    pub build_metadata: Vec<(String, String)>,
     pub event_format: BesEventFormat,
     pub bazel_artifact_upload: bool,
     pub upload_successful_action_events: bool,
@@ -204,7 +203,6 @@ impl Default for BesConfig {
             bes_backend: None,
             bes_headers: Vec::new(),
             bes_tls: BesTls::default(),
-            build_metadata: Vec::new(),
             event_format: BesEventFormat::Buck,
             bazel_artifact_upload: true,
             upload_successful_action_events: true,
@@ -1984,7 +1982,6 @@ impl WorkerState {
         let upload_config = BazelArtifactUploadConfig::from_bes(&self.config, &self.connection)?;
         let mut stream = StreamState::new(
             parsed,
-            &self.config.build_metadata,
             upload_config,
             self.config.upload_successful_action_events,
             self.counters.clone(),
@@ -3069,7 +3066,6 @@ impl SpillReader {
 impl StreamState {
     fn new(
         parsed: &ParsedMessage,
-        build_metadata: &[(String, String)],
         bazel_artifact_upload_config: Option<BazelArtifactUploadConfig>,
         upload_successful_action_events: bool,
         counters: Arc<CounterState>,
@@ -3089,10 +3085,7 @@ impl StreamState {
             oldest_untaken_handed_at: None,
             project_id: parsed.project_id.clone(),
             pending_unacked: VecDeque::new(),
-            bazel_converter: BazelEventConverter::new_with_options(
-                build_metadata.iter().cloned(),
-                upload_successful_action_events,
-            ),
+            bazel_converter: BazelEventConverter::new_with_options(upload_successful_action_events),
             bazel_artifact_uploader: bazel_artifact_upload_config
                 .map(|config| BazelArtifactUploader::new(config, counters.clone())),
             counters,
@@ -4480,7 +4473,7 @@ mod tests {
             command_start_data(),
         );
         let parsed = ParsedMessage::from_message(&message).expect("valid message");
-        let mut stream = StreamState::new(&parsed, &[], None, true, Arc::default(), None);
+        let mut stream = StreamState::new(&parsed, None, true, Arc::default(), None);
 
         let last_sequence = stream.enqueue_event(&parsed, BesEventFormat::Bazel).await;
 
@@ -5610,7 +5603,7 @@ mod tests {
             command_start_data(),
         );
         let parsed = ParsedMessage::from_message(&message).expect("valid message");
-        let mut stream = StreamState::new(&parsed, &[], None, true, Arc::default(), None);
+        let mut stream = StreamState::new(&parsed, None, true, Arc::default(), None);
         for _ in 0..10 {
             stream.enqueue_event(&parsed, BesEventFormat::Buck).await;
         }
@@ -5933,7 +5926,6 @@ mod tests {
         let parsed = ParsedMessage::from_message(&message).expect("valid message");
         let mut stream = StreamState::new(
             &parsed,
-            &[],
             None,
             true,
             Arc::default(),
@@ -5996,7 +5988,7 @@ mod tests {
             command_start_data(),
         );
         let parsed = ParsedMessage::from_message(&message).expect("valid message");
-        let mut stream = StreamState::new(&parsed, &[], None, true, Arc::default(), None);
+        let mut stream = StreamState::new(&parsed, None, true, Arc::default(), None);
         let held = 4096;
         let flushes = 64;
         let (tx, mut rx) = mpsc::channel(held + flushes);
@@ -6045,7 +6037,6 @@ mod tests {
         let parsed = ParsedMessage::from_message(&message).expect("valid message");
         let mut stream = StreamState::new(
             &parsed,
-            &[],
             None,
             true,
             Arc::default(),

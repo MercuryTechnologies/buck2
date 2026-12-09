@@ -91,6 +91,22 @@ def main() -> None:
             fields["test_status"] = build_event_stream_pb2.TestStatus.Name(
                 event.test_summary.overall_status
             )
+        if event.HasField("started"):
+            fields["user"] = event.started.user
+            fields["host"] = event.started.host
+        if event.HasField("build_metadata"):
+            fields["metadata"] = dict(event.build_metadata.metadata)
+        if event.HasField("workspace_status"):
+            fields["workspace_status"] = {
+                item.key: item.value for item in event.workspace_status.item
+            }
+        if event.HasField("structured_command_line"):
+            fields["options"] = [
+                option.option_name
+                for section in event.structured_command_line.sections
+                if section.HasField("option_list")
+                for option in section.option_list.option
+            ]
         return fields
 
     class Recorder(publish_build_event_pb2_grpc.PublishBuildEventServicer):

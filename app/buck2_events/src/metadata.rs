@@ -221,7 +221,9 @@ pub fn username() -> buck2_error::Result<Option<String>> {
     }
     #[cfg(not(fbcode_build))]
     {
-        Ok::<Option<String>, buck2_error::Error>(None)
+        Ok::<Option<String>, buck2_error::Error>(
+            whoami::username().ok().filter(|name| !name.is_empty()),
+        )
     }
 }
 
@@ -275,6 +277,18 @@ mod tests {
         assert_ne!(data["os_version"], "6.2.9200");
         // This is true for both Windows 10 and Windows 11: https://learn.microsoft.com/en-us/windows/win32/sysinfo/operating-system-version
         assert!(data["os_version"].starts_with("10.0."));
+    }
+}
+
+#[cfg(all(test, not(fbcode_build)))]
+mod username_tests {
+    use super::*;
+
+    #[test]
+    fn collect_reports_the_os_login() {
+        let username = username().unwrap().expect("an OS login");
+        assert!(!username.is_empty());
+        assert_eq!(collect(&DaemonId::new()).get("username"), Some(&username));
     }
 }
 
