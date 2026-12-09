@@ -11,15 +11,22 @@ load("@prelude//cxx:compile_types.bzl", "HeadersDepFiles")
 load(
     "@prelude//cxx:cxx_toolchain_types.bzl",
     "CxxToolchainInfo",
-    "HeaderMode",
-    "HeadersAsRawHeadersMode",
     "LinkerType",
+    _HeaderMode = "HeaderMode",
+    _HeadersAsRawHeadersMode = "HeadersAsRawHeadersMode",
+    _RawHeadersAsHeadersMode = "RawHeadersAsHeadersMode",
 )
 load("@prelude//cxx:hmap.bzl", "write_hmap")
 load("@prelude//utils:buckconfig.bzl", "read_string")
 load("@prelude//utils:expect.bzl", "expect")
 load("@prelude//utils:lazy.bzl", "lazy")
 load("@prelude//utils:utils.bzl", "value_or")
+
+# Mercury: re-exported for code that loads them from here; see
+# `prelude//cxx:cxx_toolchain_types.bzl`.
+HeaderMode = _HeaderMode
+HeadersAsRawHeadersMode = _HeadersAsRawHeadersMode
+RawHeadersAsHeadersMode = _RawHeadersAsHeadersMode
 
 _HEADER_PREFIX_MAP_SOURCE_ROOT = read_string("cxx", "header_prefix_map_source_root", "false", root_cell = True) == "true"
 _NATIVE_HMAP = read_string("buck2", "native_hmap", "false", root_cell = True) == "true"

@@ -28,7 +28,7 @@ load(
     "TransformationKind",
     "TransformationSpecContext",  # @unused Used as a type
 )
-load("@prelude//linking:types.bzl", "LinkStyle", "Linkage")
+load("@prelude//linking:types.bzl", "Linkage", _LinkStyle = "LinkStyle")
 load("@prelude//utils:arglike.bzl", "ArgLike")
 
 ExtraLinkerOutputs = record(
@@ -99,6 +99,9 @@ LinkStrategy = enum(
     # Prefers that dependencies be included in the link line as shared libraries
     "shared",
 )
+
+# Mercury: re-exported for code that loads it from here; see `prelude//linking:types.bzl`.
+LinkStyle = _LinkStyle
 
 # We still read link_style (and some related) attrs to LinkStyle but then usually convert them
 # immediately to LinkStrategy.

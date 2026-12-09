@@ -12,7 +12,10 @@ load(
     "LinkerType",
 )
 load("@prelude//cxx:debug.bzl", "SplitDebugMode")
-load("@prelude//linking:types.bzl", "LtoMode")
+load("@prelude//linking:types.bzl", _LtoMode = "LtoMode")
+
+# Mercury: re-exported for code that loads it from here; see `prelude//linking:types.bzl`.
+LtoMode = _LtoMode
 
 def lto_compiler_flags(lto_mode: LtoMode) -> list[str]:
     if lto_mode == LtoMode("none"):
