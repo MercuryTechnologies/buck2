@@ -9,10 +9,10 @@
 """C/C++ toolchain backed by hermetic-llvm prebuilt minimal LLVM archives."""
 
 load("@prelude//cxx:cxx_toolchain_types.bzl", "AsCompilerInfo", "AsmCompilerInfo", "BinaryUtilitiesInfo", "CCompilerInfo", "CxxCompilerInfo", "CxxInternalTools", "DepTrackingMode", "LinkerInfo", "LinkerType", "PicBehavior", "ShlibInterfacesMode", "StripFlagsInfo", "cxx_toolchain_infos")
-load("@prelude//cxx:headers.bzl", "HeaderMode")
+load("@prelude//cxx:cxx_toolchain_types.bzl", "HeaderMode")
 load("@prelude//cxx:linker.bzl", "is_pdb_generated")
 load("@prelude//:native.bzl", _native = "native")
-load("@prelude//linking:link_info.bzl", "LinkStyle")
+load("@prelude//linking:types.bzl", "LinkStyle")
 load("@prelude//os_lookup:defs.bzl", "ScriptLanguage")
 load("@prelude//utils:cmd_script.bzl", "cmd_script")
 load(":releases.bzl", "llvm_minimal_releases")
