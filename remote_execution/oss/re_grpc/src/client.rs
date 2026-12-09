@@ -154,6 +154,7 @@ struct PreconditionFailureViolation {
 
 const RETRY_INFO_TYPE_URL: &str = "type.googleapis.com/google.rpc.RetryInfo";
 const PRECONDITION_FAILURE_TYPE_URL: &str = "type.googleapis.com/google.rpc.PreconditionFailure";
+const QUOTA_FAILURE_TYPE_URL: &str = "type.googleapis.com/google.rpc.QuotaFailure";
 
 fn check_status(status: Status) -> Result<(), REClientError> {
     if status.code == 0 {
@@ -198,13 +199,17 @@ fn precondition_failures(status: &Status) -> impl Iterator<Item = PreconditionFa
     })
 }
 
-fn message_indicates_quota(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    message.contains("quota") || message.contains("rate limit")
+/// A server that runs out of a quota says which in a `QuotaFailure` detail, see
+/// <https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto>.
+fn has_quota_failure(status: &Status) -> bool {
+    status
+        .details
+        .iter()
+        .any(|detail| detail.type_url == QUOTA_FAILURE_TYPE_URL)
 }
 
 fn group_for_rpc_status(status: &Status) -> TCodeReasonGroup {
-    if status.code == Code::ResourceExhausted as i32 && message_indicates_quota(&status.message) {
+    if status.code == Code::ResourceExhausted as i32 && has_quota_failure(status) {
         TCodeReasonGroup::USER_QUOTA
     } else {
         TCodeReasonGroup::UNKNOWN
@@ -329,42 +334,47 @@ fn is_transient_transport_error(err: &anyhow::Error) -> bool {
 }
 
 fn is_broken_connection_error(err: &anyhow::Error) -> bool {
+    is_broken_connection(err.as_ref())
+}
+
+/// Whether `err` comes from the connection, not from the server: it could not
+/// be made, or it failed or closed under the request. tonic keeps the error of
+/// the transport as the source of a `Status` that it makes of one, so this
+/// looks for that error in the chain. A `Status` that the server sent has no
+/// source, and never counts, whatever its message says.
+fn is_broken_connection(err: &(dyn std::error::Error + 'static)) -> bool {
     // The transport replaces a connection that a GOAWAY closed by itself.
-    if is_refused_by_server(err) {
+    if error_chain(err).any(is_refusal) {
         return false;
     }
-    if is_transient_transport_error(err) {
-        return true;
-    }
+    error_chain(err).any(is_connection_failure)
+}
 
-    if err
-        .downcast_ref::<REClientError>()
-        .is_some_and(|error| error.group == TCodeReasonGroup::RE_CONNECTION)
-    {
-        return true;
-    }
+fn error_chain<'a>(
+    err: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(err), |err| err.source())
+}
 
-    if err
-        .downcast_ref::<tonic::Status>()
-        .is_some_and(tonic_status_indicates_broken_connection)
-    {
-        return true;
+fn is_connection_failure(cause: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(err) = cause.downcast_ref::<io::Error>() {
+        // `io::Error::source()` skips the error that it wraps.
+        return is_transient_io_error(err)
+            || err
+                .get_ref()
+                .is_some_and(|inner| is_broken_connection(inner));
     }
-
-    if let Some(io_error) = err.downcast_ref::<io::Error>() {
-        if tonic_status_from_io_error(io_error)
-            .is_some_and(tonic_status_indicates_broken_connection)
-        {
-            return true;
-        }
+    if let Some(err) = cause.downcast_ref::<h2::Error>() {
+        // h2 does not expose its wrapped I/O error through source(). A GOAWAY
+        // that is not a refusal ends the connection with an error.
+        return err.get_io().is_some_and(is_transient_io_error) || err.is_go_away();
     }
-
-    let message = format!("{err:#}").to_ascii_lowercase();
-    message.contains("connection reset")
-        || message.contains("connection refused")
-        || message.contains("connection closed")
-        || message.contains("broken pipe")
-        || message.contains("transport error")
+    if let Some(err) = cause.downcast_ref::<hyper::Error>() {
+        // The connection did not answer a keep-alive ping, or went away while
+        // the request was still waiting to be sent.
+        return err.is_timeout() || err.is_canceled();
+    }
+    false
 }
 
 fn is_retryable_grpc_error(err: &anyhow::Error) -> bool {
@@ -1075,8 +1085,13 @@ fn is_transient_io_error(err: &std::io::Error) -> bool {
     matches!(
         err.kind(),
         std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionRefused
             | std::io::ErrorKind::ConnectionReset
             | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::HostUnreachable
+            | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::NetworkDown
             | std::io::ErrorKind::UnexpectedEof
             | std::io::ErrorKind::TimedOut
     )
@@ -1136,13 +1151,25 @@ fn is_retryable(err: &anyhow::Error) -> bool {
 /// REFUSED_STREAM. Sending it again is safe, see
 /// <https://www.rfc-editor.org/rfc/rfc9113#section-8.7>. tonic reports the
 /// GOAWAY case as INTERNAL, so it has to be recognized from the `h2::Error`.
+///
+/// Ideally tonic would retry these itself: gRFC A6 has the transport retry a
+/// refused request once, immediately and whatever the retry policy, and a
+/// request that never left the client until its deadline, see
+/// <https://github.com/grpc/proposal/blob/master/A6-client-retries.md#transparent-retries>.
+/// tonic implements neither, so our retry loop has to.
 fn is_refused_by_server(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause.downcast_ref::<h2::Error>().is_some_and(|error| {
-            error.is_remote()
-                && ((error.is_go_away() && error.reason() == Some(h2::Reason::NO_ERROR))
-                    || error.reason() == Some(h2::Reason::REFUSED_STREAM))
-        })
+    err.chain().any(is_refusal)
+}
+
+/// hyper doesn't promise to keep the `h2::Error` in its error chain, and the
+/// downcast only works while we use the same `h2` as hyper. Read the GOAWAY
+/// reason from `hyper::Error` instead once
+/// <https://github.com/hyperium/hyper/pull/4052> lands.
+fn is_refusal(cause: &(dyn std::error::Error + 'static)) -> bool {
+    cause.downcast_ref::<h2::Error>().is_some_and(|error| {
+        error.is_remote()
+            && ((error.is_go_away() && error.reason() == Some(h2::Reason::NO_ERROR))
+                || error.reason() == Some(h2::Reason::REFUSED_STREAM))
     })
 }
 
@@ -1154,32 +1181,10 @@ fn tonic_status_rpc_status(status: &tonic::Status) -> Option<Status> {
     Status::decode(status.details()).ok()
 }
 
-fn tonic_status_indicates_broken_connection(status: &tonic::Status) -> bool {
-    if !matches!(
-        status.code(),
-        tonic::Code::Unavailable
-            | tonic::Code::Unknown
-            | tonic::Code::Internal
-            | tonic::Code::DeadlineExceeded
-    ) {
-        return false;
-    }
-
-    let message = status.message().to_ascii_lowercase();
-    message.contains("transport error")
-        || message.contains("connection reset")
-        || message.contains("connection refused")
-        || message.contains("connection closed")
-        || message.contains("connection error")
-        || message.contains("broken pipe")
-        || message.contains("http2")
-        || message.contains("io error")
-}
-
 fn re_client_error_from_tonic_status(status: &tonic::Status) -> REClientError {
     let rpc_status = tonic_status_rpc_status(status);
     let mut message = status.message().to_owned();
-    let mut group = if tonic_status_indicates_broken_connection(status) {
+    let mut group = if is_broken_connection(status) {
         TCodeReasonGroup::RE_CONNECTION
     } else {
         TCodeReasonGroup::UNKNOWN
@@ -1194,8 +1199,6 @@ fn re_client_error_from_tonic_status(status: &tonic::Status) -> REClientError {
         if !rpc_message.is_empty() {
             message = rpc_message;
         }
-    } else if status.code() == tonic::Code::ResourceExhausted && message_indicates_quota(&message) {
-        group = TCodeReasonGroup::USER_QUOTA;
     }
 
     REClientError {
@@ -2984,6 +2987,9 @@ fn substitute_env_vars_impl(
 }
 
 #[cfg(test)]
+mod broken_connection_tests;
+
+#[cfg(test)]
 mod goaway_tests;
 
 #[cfg(test)]
@@ -4609,8 +4615,13 @@ mod tests {
     fn grpc_retry_preserves_transient_transport_recovery() {
         for kind in [
             io::ErrorKind::BrokenPipe,
+            io::ErrorKind::ConnectionRefused,
             io::ErrorKind::ConnectionReset,
             io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::NotConnected,
+            io::ErrorKind::HostUnreachable,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::NetworkDown,
             io::ErrorKind::UnexpectedEof,
             io::ErrorKind::TimedOut,
         ] {
