@@ -148,6 +148,7 @@ pub struct InvocationRecorder {
     critical_path_duration: Option<Duration>,
     critical_path_page_in: Option<Duration>,
     critical_path: Vec<buck2_data::CriticalPathEntry2>,
+    slowest_path: Vec<buck2_data::CriticalPathEntry2>,
     tags: Vec<String>,
     run_local_count: u64,
     /// Dep-file cache work for this command, summed from its own events.
@@ -388,6 +389,7 @@ impl InvocationRecorder {
             critical_path_duration: None,
             critical_path_page_in: None,
             critical_path: Vec::new(),
+            slowest_path: Vec::new(),
             tags: vec![],
             run_local_count: 0,
             dep_file_db_probes: 0,
@@ -2271,6 +2273,7 @@ impl InvocationRecorder {
         self.critical_path_page_in = Some(page_in);
         self.critical_path_backend = info.backend_name.clone();
         self.critical_path = info.critical_path2.clone();
+        self.slowest_path = info.slowest_path.clone();
         Ok(())
     }
 
@@ -3041,6 +3044,7 @@ impl EventSubscriber for InvocationRecorder {
                 let critical_path = CriticalPath {
                     command_start: self.command_start_timestamp,
                     entries: std::mem::take(&mut self.critical_path),
+                    slowest_path: std::mem::take(&mut self.slowest_path),
                 };
                 if let Err(e) = otel_sink
                     .send_invocation_now(event.clone(), &critical_path)
