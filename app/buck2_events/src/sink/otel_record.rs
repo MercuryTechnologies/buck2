@@ -46,6 +46,8 @@
 // sites for no benefit, so allow it file-wide.
 #![expect(clippy::trivially_copy_pass_by_ref)]
 
+use std::collections::BTreeMap;
+
 use buck2_hash::BuckMutMap;
 use opentelemetry::Array;
 use opentelemetry::Key;
@@ -1323,7 +1325,9 @@ fn push_hydration_command_end(_a: &mut Attrs, _e: &buck2_data::HydrationCommandE
 
 /// Attributes of the wide event that summarize the critical path its `buck2.path_step` children
 /// list, and the slowest path: the chain back from the step that finished last, through whichever
-/// dependency finished last. Its waiting time is how long that chain sat idle between steps.
+/// dependency finished last. Its waiting time is how long that chain sat idle between steps, in
+/// total and by what buck2 says it was waiting for (`waiting.local_queued_us` for a free local
+/// slot, `waiting.for_deps_us`, ...). Waiting buck2 could not attribute is `waiting.gap_us`.
 pub(crate) fn path_summary_attributes(
     critical_path: &[buck2_data::CriticalPathEntry2],
     slowest_path: &[buck2_data::CriticalPathEntry2],
@@ -1331,7 +1335,7 @@ pub(crate) fn path_summary_attributes(
     let mut a = Attrs::default();
     if !critical_path.is_empty() {
         a.int("critical_path.steps", critical_path.len());
-        a.int("critical_path.waiting_us", waiting_us(critical_path));
+        push_path_waiting(&mut a, "critical_path", critical_path);
     }
     if !slowest_path.is_empty() {
         a.int("slowest_path.steps", slowest_path.len());
@@ -1341,24 +1345,42 @@ pub(crate) fn path_summary_attributes(
             .map(duration_us)
             .sum();
         a.int("slowest_path.duration_us", duration);
-        a.int("slowest_path.waiting_us", waiting_us(slowest_path));
+        push_path_waiting(&mut a, "slowest_path", slowest_path);
     }
     a.into_attrs()
 }
 
 /// buck2 fills the gaps between a path's steps with `Waiting` entries whose time is all off the
 /// critical path, so their `duration` is zero.
-fn waiting_us(path: &[buck2_data::CriticalPathEntry2]) -> i64 {
-    path.iter()
-        .filter(|entry| {
-            matches!(
-                entry.entry,
-                Some(buck2_data::critical_path_entry2::Entry::Waiting(_))
-            )
-        })
-        .filter_map(|entry| entry.non_critical_path_duration.as_ref())
-        .map(duration_us)
-        .sum()
+fn push_path_waiting(a: &mut Attrs, prefix: &str, path: &[buck2_data::CriticalPathEntry2]) {
+    let mut total = 0;
+    let mut by_category: BTreeMap<&str, i64> = BTreeMap::new();
+    for entry in path {
+        let Some(buck2_data::critical_path_entry2::Entry::Waiting(waiting)) = &entry.entry else {
+            continue;
+        };
+        let Some(us) = entry.non_critical_path_duration.as_ref().map(duration_us) else {
+            continue;
+        };
+        total += us;
+        let category = match waiting.category.as_deref() {
+            None => "gap",
+            Some(category)
+                if !category.is_empty()
+                    && category
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+            {
+                category
+            }
+            Some(_) => "other",
+        };
+        *by_category.entry(category).or_default() += us;
+    }
+    a.int(format!("{prefix}.waiting_us"), total);
+    for (category, us) in by_category {
+        a.int(format!("{prefix}.waiting.{category}_us"), us);
+    }
 }
 
 /// Map one entry of `BuildGraphExecutionInfo.critical_path2` to the attributes of a
@@ -1605,14 +1627,17 @@ mod tests {
 
     #[test]
     fn path_summary_counts_steps_duration_and_waiting() {
-        let waiting = |ms| buck2_data::CriticalPathEntry2 {
+        let waiting_for = |category: Option<&str>, ms| buck2_data::CriticalPathEntry2 {
             duration: Some(millis(0)),
             non_critical_path_duration: Some(millis(ms)),
             entry: Some(buck2_data::critical_path_entry2::Entry::Waiting(
-                buck2_data::critical_path_entry2::Waiting { category: None },
+                buck2_data::critical_path_entry2::Waiting {
+                    category: category.map(str::to_owned),
+                },
             )),
             ..Default::default()
         };
+        let waiting = |ms| waiting_for(None, ms);
         let load = buck2_data::CriticalPathEntry2 {
             duration: Some(millis(5)),
             entry: Some(buck2_data::critical_path_entry2::Entry::Load(
@@ -1631,7 +1656,34 @@ mod tests {
         assert_eq!(int(&attrs, "buck2.slowest_path.steps"), Some(3));
         assert_eq!(int(&attrs, "buck2.slowest_path.duration_us"), Some(10_000));
         assert_eq!(int(&attrs, "buck2.slowest_path.waiting_us"), Some(7_000));
+        assert_eq!(
+            int(&attrs, "buck2.critical_path.waiting.gap_us"),
+            Some(5_000)
+        );
         assert!(path_summary_attributes(&[], &[]).is_empty());
+
+        let attrs = path_summary_attributes(
+            &[
+                waiting_for(Some("local_queued"), 4),
+                waiting_for(Some("for_deps"), 1),
+                waiting_for(Some("local_queued"), 2),
+                waiting_for(Some("Not A Column"), 8),
+            ],
+            &[],
+        );
+        assert_eq!(int(&attrs, "buck2.critical_path.waiting_us"), Some(15_000));
+        assert_eq!(
+            int(&attrs, "buck2.critical_path.waiting.local_queued_us"),
+            Some(6_000)
+        );
+        assert_eq!(
+            int(&attrs, "buck2.critical_path.waiting.for_deps_us"),
+            Some(1_000)
+        );
+        assert_eq!(
+            int(&attrs, "buck2.critical_path.waiting.other_us"),
+            Some(8_000)
+        );
     }
 
     /// Exercises one representative field of each mapping shape: scalars, optionals (set and unset),
