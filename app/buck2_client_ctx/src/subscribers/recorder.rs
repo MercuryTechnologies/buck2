@@ -64,6 +64,8 @@ use buck2_events::BuckEvent;
 use buck2_events::daemon_id::DaemonId;
 use buck2_events::metadata;
 #[cfg(not(fbcode_build))]
+use buck2_events::sink::otel::CriticalPath;
+#[cfg(not(fbcode_build))]
 use buck2_events::sink::otel::new_otel_event_sink_if_enabled;
 use buck2_events::sink::remote::RemoteEventConfig;
 #[cfg(fbcode_build)]
@@ -145,6 +147,7 @@ pub struct InvocationRecorder {
     persistent_cache_mode: Option<String>,
     critical_path_duration: Option<Duration>,
     critical_path_page_in: Option<Duration>,
+    critical_path: Vec<buck2_data::CriticalPathEntry2>,
     tags: Vec<String>,
     run_local_count: u64,
     /// Dep-file cache work for this command, summed from its own events.
@@ -384,6 +387,7 @@ impl InvocationRecorder {
             persistent_cache_mode: None,
             critical_path_duration: None,
             critical_path_page_in: None,
+            critical_path: Vec::new(),
             tags: vec![],
             run_local_count: 0,
             dep_file_db_probes: 0,
@@ -2266,6 +2270,7 @@ impl InvocationRecorder {
         self.critical_path_duration = Some(duration);
         self.critical_path_page_in = Some(page_in);
         self.critical_path_backend = info.backend_name.clone();
+        self.critical_path = info.critical_path2.clone();
         Ok(())
     }
 
@@ -3033,7 +3038,14 @@ impl EventSubscriber for InvocationRecorder {
             if let Some(otel_sink) = new_otel_event_sink_if_enabled() {
                 let span = tracing::info_span!("Recording invocation to OpenTelemetry");
                 let _guard = span.enter();
-                if let Err(e) = otel_sink.send_now(event.clone()).await {
+                let critical_path = CriticalPath {
+                    command_start: self.command_start_timestamp,
+                    entries: std::mem::take(&mut self.critical_path),
+                };
+                if let Err(e) = otel_sink
+                    .send_invocation_now(event.clone(), &critical_path)
+                    .await
+                {
                     tracing::warn!("Failed to export invocation record via OTLP: {e:#}");
                 }
             }

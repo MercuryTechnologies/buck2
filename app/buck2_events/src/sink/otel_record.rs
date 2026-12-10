@@ -167,8 +167,7 @@ impl Attrs {
     /// A `google.protobuf.Duration` as integer microseconds, matching the `_us` serde convention.
     fn opt_duration_us(&mut self, key: impl Into<Key>, v: Option<&::prost_types::Duration>) {
         if let Some(d) = v {
-            let micros = d.seconds * 1_000_000 + i64::from(d.nanos) / 1_000;
-            self.int(key, micros);
+            self.int(key, duration_us(d));
         }
     }
 
@@ -1322,6 +1321,154 @@ fn push_complete_command_end(_a: &mut Attrs, _e: &buck2_data::CompleteCommandEnd
 
 fn push_hydration_command_end(_a: &mut Attrs, _e: &buck2_data::HydrationCommandEnd) {}
 
+/// Attributes of the wide event that summarize the critical path its `buck2.path_step` children
+/// list.
+pub(crate) fn critical_path_summary_attributes(
+    critical_path: &[buck2_data::CriticalPathEntry2],
+) -> Vec<KeyValue> {
+    let mut a = Attrs::default();
+    a.int("critical_path.steps", critical_path.len());
+    // buck2 fills the gaps between steps with `Waiting` entries whose time is all off the critical
+    // path, so their `duration` is zero.
+    let waiting_us: i64 = critical_path
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.entry,
+                Some(buck2_data::critical_path_entry2::Entry::Waiting(_))
+            )
+        })
+        .filter_map(|entry| entry.non_critical_path_duration.as_ref())
+        .map(duration_us)
+        .sum();
+    a.int("critical_path.waiting_us", waiting_us);
+    a.into_attrs()
+}
+
+/// Map one entry of `BuildGraphExecutionInfo.critical_path2` to the attributes of a
+/// `buck2.path_step` span. `index` is the entry's position on the path.
+pub(crate) fn critical_path_step_attributes(
+    index: usize,
+    entry: &buck2_data::CriticalPathEntry2,
+) -> Vec<KeyValue> {
+    use buck2_data::critical_path_entry2::Entry;
+
+    let mut a = Attrs::default();
+    a.string("event_type", "path_step");
+    a.string("path", "critical");
+    a.int("step.index", index);
+    a.opt_duration_us("step.duration_us", entry.duration.as_ref());
+    a.opt_duration_us("step.user_duration_us", entry.user_duration.as_ref());
+    a.opt_duration_us("step.total_duration_us", entry.total_duration.as_ref());
+    a.opt_duration_us("step.queue_us", entry.queue_duration.as_ref());
+    a.opt_duration_us(
+        "step.potential_improvement_us",
+        entry.potential_improvement_duration.as_ref(),
+    );
+    a.opt_duration_us(
+        "step.non_critical_path_us",
+        entry.non_critical_path_duration.as_ref(),
+    );
+    a.bool("step.reused", entry.was_reused.unwrap_or(false));
+
+    let (kind, name) = match &entry.entry {
+        Some(Entry::Analysis(analysis)) => {
+            a.opt_string("step.rule_type", analysis.target_rule_type_name.clone());
+            let target = analysis.target.as_ref().map(|target| match target {
+                buck2_data::critical_path_entry2::analysis::Target::StandardTarget(target) => {
+                    target
+                }
+            });
+            ("analysis", target.map(configured_target_label))
+        }
+        Some(Entry::AnonAnalysis(analysis)) => (
+            "anon_analysis",
+            analysis
+                .anon_target
+                .as_ref()
+                .and_then(|target| target.name.as_ref())
+                .map(target_label),
+        ),
+        Some(Entry::DynamicAnalysis(analysis)) => {
+            let target = analysis.target.as_ref().map(|target| match target {
+                buck2_data::critical_path_entry2::dynamic_analysis::Target::StandardTarget(
+                    target,
+                ) => target,
+            });
+            ("dynamic_analysis", target.map(configured_target_label))
+        }
+        Some(Entry::ActionExecution(action)) => {
+            a.opt_string("step.rule_type", action.target_rule_type_name.clone());
+            if let Some(name) = &action.name {
+                a.string("step.category", name.category.clone());
+                a.string("step.identifier", name.identifier.clone());
+            }
+            if let Ok(kind) = buck2_data::ActionExecutionKind::try_from(action.execution_kind) {
+                a.string("step.execution_kind", kind.as_str_name());
+            }
+            let owner = match &action.owner {
+                Some(buck2_data::critical_path_entry2::action_execution::Owner::TargetLabel(
+                    target,
+                )) => Some(configured_target_label(target)),
+                Some(buck2_data::critical_path_entry2::action_execution::Owner::AnonTarget(
+                    target,
+                )) => target.name.as_ref().map(target_label),
+                Some(buck2_data::critical_path_entry2::action_execution::Owner::BxlKey(_))
+                | None => None,
+            };
+            ("action", owner)
+        }
+        Some(Entry::TestExecution(test)) => {
+            a.string("step.test_suite", test.suite.clone());
+            (
+                "test",
+                test.target_label.as_ref().map(configured_target_label),
+            )
+        }
+        Some(Entry::TestListing(test)) => (
+            "test_listing",
+            test.target_label.as_ref().map(configured_target_label),
+        ),
+        Some(Entry::Install(install)) => (
+            "install",
+            install
+                .installer_label
+                .as_ref()
+                .map(configured_target_label),
+        ),
+        Some(Entry::FinalMaterialization(materialization)) => {
+            ("final_materialization", Some(materialization.path.clone()))
+        }
+        Some(Entry::ComputeCriticalPath(_)) => ("compute_critical_path", None),
+        Some(Entry::Load(load)) => ("load", Some(load.package.clone())),
+        Some(Entry::Listing(listing)) => ("listing", Some(listing.package.clone())),
+        Some(Entry::GenericEntry(generic)) => ("generic", Some(generic.kind.clone())),
+        Some(Entry::Waiting(waiting)) => ("waiting", waiting.category.clone()),
+        Some(Entry::PageIn(page_in)) => ("page_in", Some(page_in.key_type.clone())),
+        Some(Entry::EnsureTransitiveSetProjection(_)) => ("transitive_set_projection", None),
+        None => ("unknown", None),
+    };
+    a.string("step.kind", kind);
+    a.opt_string("step.name", name.filter(|name| !name.is_empty()));
+    a.into_attrs()
+}
+
+fn duration_us(d: &::prost_types::Duration) -> i64 {
+    d.seconds * 1_000_000 + i64::from(d.nanos) / 1_000
+}
+
+fn target_label(label: &buck2_data::TargetLabel) -> String {
+    format!("{}:{}", label.package, label.name)
+}
+
+fn configured_target_label(target: &buck2_data::ConfiguredTargetLabel) -> String {
+    let label = target.label.as_ref().map(target_label).unwrap_or_default();
+    match &target.configuration {
+        Some(cfg) if !cfg.full_name.is_empty() => format!("{label} ({})", cfg.full_name),
+        _ => label,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use buck2_hash::IntentionallyStdHashMap;
@@ -1363,6 +1510,105 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    fn millis(ms: i32) -> ::prost_types::Duration {
+        ::prost_types::Duration {
+            seconds: 0,
+            nanos: ms * 1_000_000,
+        }
+    }
+
+    #[test]
+    fn critical_path_action_step() {
+        let entry = buck2_data::CriticalPathEntry2 {
+            duration: Some(millis(30)),
+            user_duration: Some(millis(28)),
+            queue_duration: Some(millis(1)),
+            potential_improvement_duration: Some(millis(4)),
+            entry: Some(buck2_data::critical_path_entry2::Entry::ActionExecution(
+                buck2_data::critical_path_entry2::ActionExecution {
+                    name: Some(buck2_data::ActionName {
+                        category: "rustc".to_owned(),
+                        identifier: "server/link".to_owned(),
+                    }),
+                    owner: Some(
+                        buck2_data::critical_path_entry2::action_execution::Owner::TargetLabel(
+                            buck2_data::ConfiguredTargetLabel {
+                                label: Some(buck2_data::TargetLabel {
+                                    package: "root//app".to_owned(),
+                                    name: "server".to_owned(),
+                                }),
+                                configuration: Some(buck2_data::Configuration {
+                                    full_name: "cfg:linux".to_owned(),
+                                }),
+                                execution_configuration: None,
+                            },
+                        ),
+                    ),
+                    execution_kind: buck2_data::ActionExecutionKind::Remote as i32,
+                    target_rule_type_name: Some("rust_binary".to_owned()),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        let attrs = critical_path_step_attributes(7, &entry);
+        assert_eq!(string(&attrs, "buck2.path").as_deref(), Some("critical"));
+        assert_eq!(int(&attrs, "buck2.step.index"), Some(7));
+        assert_eq!(string(&attrs, "buck2.step.kind").as_deref(), Some("action"));
+        assert_eq!(
+            string(&attrs, "buck2.step.name").as_deref(),
+            Some("root//app:server (cfg:linux)")
+        );
+        assert_eq!(
+            string(&attrs, "buck2.step.rule_type").as_deref(),
+            Some("rust_binary")
+        );
+        assert_eq!(
+            string(&attrs, "buck2.step.category").as_deref(),
+            Some("rustc")
+        );
+        assert_eq!(
+            string(&attrs, "buck2.step.identifier").as_deref(),
+            Some("server/link")
+        );
+        assert_eq!(
+            string(&attrs, "buck2.step.execution_kind").as_deref(),
+            Some("ACTION_EXECUTION_KIND_REMOTE")
+        );
+        assert_eq!(int(&attrs, "buck2.step.duration_us"), Some(30_000));
+        assert_eq!(int(&attrs, "buck2.step.user_duration_us"), Some(28_000));
+        assert_eq!(int(&attrs, "buck2.step.queue_us"), Some(1_000));
+        assert_eq!(
+            int(&attrs, "buck2.step.potential_improvement_us"),
+            Some(4_000)
+        );
+        assert_eq!(boolean(&attrs, "buck2.step.reused"), Some(false));
+    }
+
+    #[test]
+    fn critical_path_summary_counts_steps_and_waiting() {
+        let waiting = |ms| buck2_data::CriticalPathEntry2 {
+            duration: Some(millis(0)),
+            non_critical_path_duration: Some(millis(ms)),
+            entry: Some(buck2_data::critical_path_entry2::Entry::Waiting(
+                buck2_data::critical_path_entry2::Waiting { category: None },
+            )),
+            ..Default::default()
+        };
+        let load = buck2_data::CriticalPathEntry2 {
+            duration: Some(millis(5)),
+            entry: Some(buck2_data::critical_path_entry2::Entry::Load(
+                buck2_data::critical_path_entry2::Load {
+                    package: "root//app".to_owned(),
+                },
+            )),
+            ..Default::default()
+        };
+        let attrs = critical_path_summary_attributes(&[waiting(2), load, waiting(3)]);
+        assert_eq!(int(&attrs, "buck2.critical_path.steps"), Some(3));
+        assert_eq!(int(&attrs, "buck2.critical_path.waiting_us"), Some(5_000));
     }
 
     /// Exercises one representative field of each mapping shape: scalars, optionals (set and unset),
