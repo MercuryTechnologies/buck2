@@ -4167,6 +4167,11 @@ fn build_metadata_from_invocation(
     {
         metadata.insert("COMMIT_SHA".to_owned(), revision.clone());
     }
+    if let Some(branch) = record.branch.as_ref()
+        && !branch.is_empty()
+    {
+        metadata.insert("BRANCH_NAME".to_owned(), branch.clone());
+    }
     if let Some(has_local_changes) = record.has_local_changes {
         metadata.insert(
             "HAS_LOCAL_CHANGES".to_owned(),
@@ -4219,6 +4224,11 @@ fn add_version_control_metadata(
         && !revision.is_empty()
     {
         metadata.insert("COMMIT_SHA".to_owned(), revision.clone());
+    }
+    if let Some(branch) = revision.branch.as_ref()
+        && !branch.is_empty()
+    {
+        metadata.insert("BRANCH_NAME".to_owned(), branch.clone());
     }
     if let Some(has_local_changes) = revision.has_local_changes {
         metadata.insert(
@@ -11995,6 +12005,130 @@ mod tests {
         assert_eq!(
             metadata.metadata.get("COMMIT_SHA").map(String::as_str),
             Some("0123456789abcdef")
+        );
+    }
+
+    fn build_metadata_of(events: &[bep::BuildEvent]) -> &std::collections::HashMap<String, String> {
+        events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::BuildMetadata(metadata)) => Some(&metadata.metadata),
+                _ => None,
+            })
+            .expect("build metadata")
+    }
+
+    fn invocation_record_event(record: buck2_data::InvocationRecord) -> buck2_data::BuckEvent {
+        trace_event(buck2_data::buck_event::Data::Record(
+            buck2_data::RecordEvent {
+                data: Some(buck2_data::record_event::Data::InvocationRecord(Box::new(
+                    record,
+                ))),
+            },
+        ))
+    }
+
+    #[test]
+    fn version_control_revision_reports_the_branch_after_the_configured_one() {
+        let mut converter = BazelEventConverter::default();
+        let started = converter.convert(
+            1,
+            &trace_event(buck2_data::buck_event::Data::SpanStart(
+                buck2_data::SpanStartEvent {
+                    data: Some(buck2_data::span_start_event::Data::Command(
+                        buck2_data::CommandStart {
+                            cli_args: vec!["buck2".to_owned(), "build".to_owned()],
+                            metadata: [("BRANCH_NAME".to_owned(), "configured".to_owned())]
+                                .into_iter()
+                                .collect(),
+                            data: Some(buck2_data::command_start::Data::Build(
+                                buck2_data::BuildCommandStart {},
+                            )),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            )),
+        );
+        assert_eq!(
+            build_metadata_of(&started)
+                .get("BRANCH_NAME")
+                .map(String::as_str),
+            Some("configured")
+        );
+
+        // BuildBuddy keeps the later of two BuildMetadata values for a key.
+        let detected = converter.convert(
+            2,
+            &trace_event(buck2_data::buck_event::Data::Instant(
+                buck2_data::InstantEvent {
+                    data: Some(buck2_data::instant_event::Data::VersionControlRevision(
+                        buck2_data::VersionControlRevision {
+                            branch: Some("feature".to_owned()),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            )),
+        );
+        assert_eq!(
+            build_metadata_of(&detected)
+                .get("BRANCH_NAME")
+                .map(String::as_str),
+            Some("feature")
+        );
+    }
+
+    #[test]
+    fn detected_branch_wins_over_the_configured_one() {
+        let mut converter = BazelEventConverter::default();
+        let events = converter.convert(
+            1,
+            &invocation_record_event(buck2_data::InvocationRecord {
+                outcome: Some(buck2_data::InvocationOutcome::Success as i32),
+                branch: Some("feature".to_owned()),
+                metadata: Some(buck2_data::TypedMetadata {
+                    strings: IntentionallyStdHashMap::from([(
+                        "BRANCH_NAME".to_owned(),
+                        "configured".to_owned(),
+                    )]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        );
+
+        assert_eq!(
+            build_metadata_of(&events)
+                .get("BRANCH_NAME")
+                .map(String::as_str),
+            Some("feature")
+        );
+    }
+
+    #[test]
+    fn configured_branch_is_kept_without_a_detected_one() {
+        let mut converter = BazelEventConverter::default();
+        let events = converter.convert(
+            1,
+            &invocation_record_event(buck2_data::InvocationRecord {
+                outcome: Some(buck2_data::InvocationOutcome::Success as i32),
+                metadata: Some(buck2_data::TypedMetadata {
+                    strings: IntentionallyStdHashMap::from([(
+                        "BRANCH_NAME".to_owned(),
+                        "configured".to_owned(),
+                    )]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        );
+
+        assert_eq!(
+            build_metadata_of(&events)
+                .get("BRANCH_NAME")
+                .map(String::as_str),
+            Some("configured")
         );
     }
 

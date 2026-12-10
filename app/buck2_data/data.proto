@@ -1300,6 +1300,9 @@ message VersionControlRevision {
   optional string command_error = 3;
   // 40 characters hash for git revision.
   optional string git_revision = 4;
+  // The git branch checked out, or Mercurial's active bookmark. Unset when
+  // there is none, as on a detached HEAD.
+  optional string branch = 5;
 }
 
 // Event sent during build commands
@@ -3775,6 +3778,8 @@ message InvocationRecord {
   repeated string version_control_errors = 108;
   // 40 characters hash for git revision.
   optional string git_revision = 109;
+  // The git branch checked out, or Mercurial's active bookmark.
+  optional string branch = 110;
 
   // Detailed per-backend RE stats.
   optional uint64 zdb_download_queries = 200;

@@ -281,6 +281,7 @@ pub struct InvocationRecorder {
     target_cfg: Option<TargetCfg>,
     hg_revision: Option<String>,
     git_revision: Option<String>,
+    branch: Option<String>,
     has_local_changes: Option<bool>,
     version_control_errors: Vec<String>,
     concurrent_commands: bool,
@@ -568,6 +569,7 @@ impl InvocationRecorder {
             target_cfg: None,
             hg_revision: None,
             git_revision: None,
+            branch: None,
             has_local_changes: None,
             version_control_errors: Vec::new(),
             concurrent_commands: false,
@@ -1458,6 +1460,7 @@ impl InvocationRecorder {
             target_cfg: self.target_cfg.take(),
             hg_revision: self.hg_revision.take(),
             git_revision: self.git_revision.take(),
+            branch: self.branch.take(),
             has_local_changes: self.has_local_changes.take(),
             version_control_errors: std::mem::take(&mut self.version_control_errors),
             version_control_revision: None,
@@ -2694,6 +2697,7 @@ impl InvocationRecorder {
     ) -> buck2_error::Result<()> {
         self.hg_revision = revision.hg_revision.clone().or(self.hg_revision.clone());
         self.git_revision = revision.git_revision.clone().or(self.git_revision.clone());
+        self.branch = revision.branch.clone().or(self.branch.clone());
         self.has_local_changes = revision.has_local_changes.or(self.has_local_changes);
         self.version_control_errors
             .extend(revision.command_error.clone());
