@@ -61,7 +61,7 @@ use opentelemetry_semantic_conventions::attribute::VCS_REF_HEAD_REVISION;
 /// helpers centralise the `Option`/unit/empty-skipping conventions so the mapping below reads as a
 /// flat list of "field -> key" decisions.
 #[derive(Default)]
-struct Attrs {
+pub(crate) struct Attrs {
     attrs: Vec<KeyValue>,
 }
 
@@ -69,7 +69,7 @@ impl Attrs {
     /// Push an attribute under the `buck2.` namespace. All buck2-specific keys funnel through here
     /// so the prefixing is applied in exactly one place; fields that map onto an OpenTelemetry
     /// semantic convention bypass it via [`Attrs::push_std`].
-    fn push(&mut self, key: impl Into<Key>, value: impl Into<Value>) {
+    pub(crate) fn push(&mut self, key: impl Into<Key>, value: impl Into<Value>) {
         let key = key.into();
         self.attrs.push(KeyValue::new(
             Key::new(format!("buck2.{}", key.as_str())),
@@ -79,7 +79,7 @@ impl Attrs {
 
     /// Push an attribute under a key taken verbatim from the OpenTelemetry semantic conventions (no
     /// `buck2.` prefix).
-    fn push_std(&mut self, key: impl Into<Key>, value: impl Into<Value>) {
+    pub(crate) fn push_std(&mut self, key: impl Into<Key>, value: impl Into<Value>) {
         self.attrs.push(KeyValue::new(key, value.into()));
     }
 
@@ -88,7 +88,7 @@ impl Attrs {
     /// key-value maps (`metadata`, `client_metadata`, `install_device_metadata`) can in principle
     /// produce one (e.g. two install devices sharing an entry key), and overwriting keeps the event
     /// usable rather than emitting an ambiguous pair. First-seen position is preserved.
-    fn into_attrs(self) -> Vec<KeyValue> {
+    pub(crate) fn into_attrs(self) -> Vec<KeyValue> {
         let mut index: BuckMutMap<String, usize> = BuckMutMap::default();
         let mut deduped: Vec<KeyValue> = Vec::with_capacity(self.attrs.len());
         for kv in self.attrs {
@@ -103,18 +103,18 @@ impl Attrs {
         deduped
     }
 
-    fn string(&mut self, key: impl Into<Key>, v: impl Into<String>) {
+    pub(crate) fn string(&mut self, key: impl Into<Key>, v: impl Into<String>) {
         self.push(key, v.into());
     }
 
-    fn opt_string(&mut self, key: impl Into<Key>, v: Option<impl Into<String>>) {
+    pub(crate) fn opt_string(&mut self, key: impl Into<Key>, v: Option<impl Into<String>>) {
         if let Some(v) = v {
             self.string(key, v);
         }
     }
 
     /// As [`Attrs::opt_string`], but emitted under a verbatim semantic-convention key.
-    fn opt_string_std(&mut self, key: impl Into<Key>, v: Option<impl Into<String>>) {
+    pub(crate) fn opt_string_std(&mut self, key: impl Into<Key>, v: Option<impl Into<String>>) {
         if let Some(v) = v {
             self.push_std(key, v.into());
         }
@@ -123,20 +123,20 @@ impl Attrs {
     /// Integer-valued attribute. OTLP only has `i64`, so anything that does not fit (a `u64` past
     /// `i64::MAX`) is dropped rather than silently wrapping; in practice these are counts/sizes that
     /// never approach the limit.
-    fn int(&mut self, key: impl Into<Key>, v: impl TryInto<i64>) {
+    pub(crate) fn int(&mut self, key: impl Into<Key>, v: impl TryInto<i64>) {
         if let Ok(v) = v.try_into() {
             self.push(key, v);
         }
     }
 
-    fn opt_int<T: TryInto<i64>>(&mut self, key: impl Into<Key>, v: Option<T>) {
+    pub(crate) fn opt_int<T: TryInto<i64>>(&mut self, key: impl Into<Key>, v: Option<T>) {
         if let Some(v) = v {
             self.int(key, v);
         }
     }
 
     /// As [`Attrs::opt_int`], but emitted under a verbatim semantic-convention key.
-    fn opt_int_std<T: TryInto<i64>>(&mut self, key: impl Into<Key>, v: Option<T>) {
+    pub(crate) fn opt_int_std<T: TryInto<i64>>(&mut self, key: impl Into<Key>, v: Option<T>) {
         if let Some(v) = v
             && let Ok(v) = v.try_into()
         {
@@ -144,28 +144,32 @@ impl Attrs {
         }
     }
 
-    fn float(&mut self, key: impl Into<Key>, v: f64) {
+    pub(crate) fn float(&mut self, key: impl Into<Key>, v: f64) {
         self.push(key, v);
     }
 
-    fn opt_float(&mut self, key: impl Into<Key>, v: Option<f64>) {
+    pub(crate) fn opt_float(&mut self, key: impl Into<Key>, v: Option<f64>) {
         if let Some(v) = v {
             self.float(key, v);
         }
     }
 
-    fn bool(&mut self, key: impl Into<Key>, v: bool) {
+    pub(crate) fn bool(&mut self, key: impl Into<Key>, v: bool) {
         self.push(key, v);
     }
 
-    fn opt_bool(&mut self, key: impl Into<Key>, v: Option<bool>) {
+    pub(crate) fn opt_bool(&mut self, key: impl Into<Key>, v: Option<bool>) {
         if let Some(v) = v {
             self.bool(key, v);
         }
     }
 
     /// A `google.protobuf.Duration` as integer microseconds, matching the `_us` serde convention.
-    fn opt_duration_us(&mut self, key: impl Into<Key>, v: Option<&::prost_types::Duration>) {
+    pub(crate) fn opt_duration_us(
+        &mut self,
+        key: impl Into<Key>,
+        v: Option<&::prost_types::Duration>,
+    ) {
         if let Some(d) = v {
             let micros = d.seconds * 1_000_000 + i64::from(d.nanos) / 1_000;
             self.int(key, micros);
@@ -174,7 +178,7 @@ impl Attrs {
 
     /// A repeated scalar field as a single homogeneous string array. Skipped when empty (an empty
     /// array carries no information and just adds a column).
-    fn strings<I, S>(&mut self, key: impl Into<Key>, vs: I)
+    pub(crate) fn strings<I, S>(&mut self, key: impl Into<Key>, vs: I)
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -189,7 +193,7 @@ impl Attrs {
     }
 
     /// As [`Attrs::strings`], but emitted under a verbatim semantic-convention key.
-    fn strings_std<I, S>(&mut self, key: impl Into<Key>, vs: I)
+    pub(crate) fn strings_std<I, S>(&mut self, key: impl Into<Key>, vs: I)
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -204,13 +208,26 @@ impl Attrs {
     }
 
     /// A repeated bool field as a single homogeneous bool array. Skipped when empty.
-    fn bools<I>(&mut self, key: impl Into<Key>, vs: I)
+    pub(crate) fn bools<I>(&mut self, key: impl Into<Key>, vs: I)
     where
         I: IntoIterator<Item = bool>,
     {
         let vs: Vec<bool> = vs.into_iter().collect();
         if !vs.is_empty() {
             self.push(key, Value::Array(Array::Bool(vs)));
+        }
+    }
+
+    /// A repeated integer field as a single homogeneous int array, dropping values that do not fit
+    /// in an `i64` (as [`Attrs::int`] does). Skipped when empty.
+    pub(crate) fn ints<I, T>(&mut self, key: impl Into<Key>, vs: I)
+    where
+        I: IntoIterator<Item = T>,
+        T: TryInto<i64>,
+    {
+        let vs: Vec<i64> = vs.into_iter().filter_map(|v| v.try_into().ok()).collect();
+        if !vs.is_empty() {
+            self.push(key, Value::Array(Array::I64(vs)));
         }
     }
 }

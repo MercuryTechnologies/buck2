@@ -226,6 +226,10 @@ pub struct InvocationRecorder {
     compressed_event_log_size_bytes: Option<Arc<AtomicU64>>,
     remote_sink_config: RemoteEventConfig,
     critical_path_backend: Option<String>,
+    /// The critical path and the timestamp of the event that carried it, kept for OpenTelemetry
+    /// export only when that is active.
+    #[cfg(not(fbcode_build))]
+    otel_build_graph: Option<(buck2_data::BuildGraphExecutionInfo, SystemTime)>,
     bxl_ensure_artifacts_duration: Option<prost_types::Duration>,
     install_duration: Option<prost_types::Duration>,
     install_device_metadata: Vec<buck2_data::DeviceMetadata>,
@@ -509,6 +513,8 @@ impl InvocationRecorder {
                 remote_services: Default::default(),
             },
             critical_path_backend: None,
+            #[cfg(not(fbcode_build))]
+            otel_build_graph: None,
             bxl_ensure_artifacts_duration: None,
             install_duration: None,
             install_device_metadata: Vec::new(),
@@ -2245,7 +2251,7 @@ impl InvocationRecorder {
     fn handle_build_graph_info(
         &mut self,
         info: &buck2_data::BuildGraphExecutionInfo,
-        _event: &BuckEvent,
+        #[cfg_attr(fbcode_build, allow(unused_variables))] event: &BuckEvent,
     ) -> buck2_error::Result<()> {
         let mut duration = Duration::default();
         let mut page_in = Duration::default();
@@ -2266,6 +2272,21 @@ impl InvocationRecorder {
         self.critical_path_duration = Some(duration);
         self.critical_path_page_in = Some(page_in);
         self.critical_path_backend = info.backend_name.clone();
+        #[cfg(not(fbcode_build))]
+        if buck2_core::logging::otel::is_active() {
+            // Leave out the slowest path and metadata, which the export does not use.
+            let info = buck2_data::BuildGraphExecutionInfo {
+                critical_path2: info.critical_path2.clone(),
+                top_level_targets: info.top_level_targets.clone(),
+                num_nodes: info.num_nodes,
+                num_edges: info.num_edges,
+                backend_name: info.backend_name.clone(),
+                command_name: info.command_name.clone(),
+                isolation_dir: info.isolation_dir.clone(),
+                ..Default::default()
+            };
+            self.otel_build_graph = Some((info, event.timestamp()));
+        }
         Ok(())
     }
 
@@ -3033,9 +3054,12 @@ impl EventSubscriber for InvocationRecorder {
             if let Some(otel_sink) = new_otel_event_sink_if_enabled() {
                 let span = tracing::info_span!("Recording invocation to OpenTelemetry");
                 let _guard = span.enter();
-                if let Err(e) = otel_sink.send_now(event.clone()).await {
-                    tracing::warn!("Failed to export invocation record via OTLP: {e:#}");
-                }
+                otel_sink.send_invocation(
+                    &event,
+                    self.otel_build_graph
+                        .as_ref()
+                        .map(|(info, emitted_at)| (info, *emitted_at)),
+                );
             }
             // With a BES backend, the daemon's upload is the source of truth for
             // the invocation stream. Sending a second client-side stream with the

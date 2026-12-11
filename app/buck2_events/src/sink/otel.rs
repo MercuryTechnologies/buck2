@@ -9,7 +9,9 @@
  */
 
 //! An event sink that exports the end-of-invocation [`InvocationRecord`](buck2_data::InvocationRecord)
-//! to OpenTelemetry (OTLP) as a single "wide event" span.
+//! to OpenTelemetry (OTLP) as a single "wide event" span. When the recorder passes the build's
+//! critical path along, its user-improvable entries become child spans (see
+//! `crate::sink::otel_critical_path`).
 //!
 //! This is a peer of the Scribe [`RemoteEventSink`](crate::sink::remote::RemoteEventSink): it has
 //! the same shape (`send_now` / `send_messages_now` / `offer` / [`EventSink`]) so callers route the
@@ -22,6 +24,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use opentelemetry::KeyValue;
 
@@ -30,6 +33,7 @@ use crate::Event;
 use crate::EventSink;
 use crate::EventSinkStats;
 use crate::EventSinkWithStats;
+use crate::sink::otel_critical_path::critical_path_spans;
 use crate::sink::otel_record::invocation_record_attributes;
 
 /// Forwards the invocation record to the process-wide OTLP exporter as a span.
@@ -44,24 +48,40 @@ impl OtelEventSink {
     /// `buck2_core::logging::otel::shutdown` on exit, so there is nothing to await -- the `async`
     /// signature exists only to match [`RemoteEventSink`](crate::sink::remote::RemoteEventSink).
     pub async fn send_now(&self, event: BuckEvent) -> buck2_error::Result<()> {
-        Self::export(&event);
+        Self::export(&event, None);
         Ok(())
     }
 
     pub async fn send_messages_now(&self, events: Vec<BuckEvent>) -> buck2_error::Result<()> {
         for event in &events {
-            Self::export(event);
+            Self::export(event, None);
         }
         Ok(())
     }
 
     pub fn offer(&self, event: BuckEvent) {
-        Self::export(&event);
+        Self::export(&event, None);
     }
 
-    /// Translate an invocation-record event into an OTLP span. Events that are not an
-    /// `InvocationRecord` are ignored -- this sink only produces the wide event.
-    fn export(event: &BuckEvent) {
+    /// Export the invocation record together with the build's critical path: the
+    /// `BuildGraphExecutionInfo` the daemon sent, and that event's timestamp. Path-level totals are
+    /// added to the `buck2_build` span, and user-improvable entries become its children (see
+    /// [`crate::sink::otel_critical_path`]).
+    pub fn send_invocation(
+        &self,
+        event: &BuckEvent,
+        build_graph: Option<(&buck2_data::BuildGraphExecutionInfo, SystemTime)>,
+    ) {
+        Self::export(event, build_graph);
+    }
+
+    /// Translate an invocation-record event into an OTLP span, with the critical path as its
+    /// children when given. Events that are not an `InvocationRecord` are ignored -- this sink only
+    /// produces the wide event.
+    fn export(
+        event: &BuckEvent,
+        build_graph: Option<(&buck2_data::BuildGraphExecutionInfo, SystemTime)>,
+    ) {
         let buck2_data::buck_event::Data::Record(record_event) = event.data() else {
             return;
         };
@@ -87,16 +107,35 @@ impl OtelEventSink {
         if let Ok(trace_id) = event.trace_id() {
             attributes.push(KeyValue::new("buck2.trace_id", trace_id.to_string()));
         }
+        let critical_path = build_graph
+            .map(|(info, emitted_at)| critical_path_spans(info, emitted_at, &attributes));
+        if let Some(critical_path) = &critical_path {
+            attributes.extend(critical_path.root_attributes.iter().cloned());
+        }
+
         // NB: The event isn't necessarily a 'build' in the strict sense (this also fires for tests,
         // queries, etc.), but this matches Meta's `buck2_builds` table upstream.
-        buck2_core::logging::otel::export_span("buck2_build", start, end, attributes);
+        let Some(root) =
+            buck2_core::logging::otel::export_span("buck2_build", start, end, attributes, None)
+        else {
+            return;
+        };
+        for entry in critical_path.into_iter().flat_map(|c| c.entries) {
+            buck2_core::logging::otel::export_span(
+                entry.name,
+                entry.start,
+                entry.end,
+                entry.attributes,
+                Some(&root),
+            );
+        }
     }
 }
 
 impl EventSink for OtelEventSink {
     fn send(&self, event: Event) {
         if let Event::Buck(event) = event {
-            Self::export(&event);
+            Self::export(&event, None);
         }
     }
 }
