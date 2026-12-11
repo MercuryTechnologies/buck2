@@ -20,6 +20,8 @@ pub mod null;
 #[cfg(not(fbcode_build))]
 pub mod otel;
 #[cfg(not(fbcode_build))]
+pub(crate) mod otel_critical_path;
+#[cfg(not(fbcode_build))]
 pub(crate) mod otel_record;
 pub mod remote;
 pub(crate) mod scribe;

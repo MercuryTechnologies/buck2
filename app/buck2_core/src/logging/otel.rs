@@ -58,6 +58,7 @@
 //! we drain it explicitly. [`shutdown`] does that drain and must be called on every exit path. See
 //! <https://github.com/open-telemetry/opentelemetry-rust/issues/1961>.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -69,6 +70,8 @@ use opentelemetry::KeyValue;
 use opentelemetry::propagation::TextMapPropagator as _;
 use opentelemetry::propagation::environment::EnvironmentExtractor;
 use opentelemetry::trace::Span as _;
+use opentelemetry::trace::SpanContext;
+use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::trace::Tracer as _;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::Protocol;
@@ -261,23 +264,44 @@ fn build_provider(version: &'static str) -> buck2_error::Result<()> {
 /// [`activate`] not yet called). Because it reuses the global provider, it must only be called after
 /// any `fork()`-without-`exec()` -- in practice it is only emitted by the client at
 /// end-of-invocation, which never forks that way.
+///
+/// With `parent: None` the span is parented under `$TRACEPARENT` (or is a root); otherwise it is a
+/// child of `parent`. Returns the exported span's context so callers can hang children off it, or
+/// `None` when telemetry is not active.
 pub fn export_span(
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     start: SystemTime,
     end: SystemTime,
     attributes: Vec<KeyValue>,
-) {
-    let Some(provider) = PROVIDER.get() else {
-        return;
-    };
+    parent: Option<&SpanContext>,
+) -> Option<SpanContext> {
+    let provider = PROVIDER.get()?;
+    Some(export_span_with_provider(
+        provider, name, start, end, attributes, parent,
+    ))
+}
 
+fn export_span_with_provider(
+    provider: &SdkTracerProvider,
+    name: impl Into<Cow<'static, str>>,
+    start: SystemTime,
+    end: SystemTime,
+    attributes: Vec<KeyValue>,
+    parent: Option<&SpanContext>,
+) -> SpanContext {
+    let parent_context = match parent {
+        Some(parent) => Context::new().with_remote_span_context(parent.clone()),
+        None => parent_context_from_env(),
+    };
     let tracer = provider.tracer("buck2");
     let mut span = tracer
         .span_builder(name)
         .with_start_time(start)
         .with_attributes(attributes)
-        .start_with_context(&tracer, &parent_context_from_env());
+        .start_with_context(&tracer, &parent_context);
+    let span_context = span.span_context().clone();
     span.end_with_timestamp(end);
+    span_context
 }
 
 /// Extract a parent trace context from the environment.
@@ -340,7 +364,12 @@ pub fn shutdown() {
 
 #[cfg(test)]
 mod tests {
-    use opentelemetry::trace::TraceContextExt as _;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::trace::SpanData;
+    use opentelemetry_sdk::trace::SpanExporter;
 
     use super::*;
 
@@ -395,6 +424,42 @@ mod tests {
                 .span_context()
                 .is_valid()
         );
+    }
+
+    /// Collects exported spans in memory. The SDK's own `InMemorySpanExporter` sits behind its
+    /// `testing` feature, which the third-party shim does not build.
+    #[derive(Debug, Clone, Default)]
+    struct CollectingExporter(Arc<Mutex<Vec<SpanData>>>);
+
+    impl SpanExporter for CollectingExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            self.0.lock().unwrap().extend(batch);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn exported_span_parents_children() {
+        let exporter = CollectingExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let start = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let end = start + std::time::Duration::from_secs(5);
+
+        let root = export_span_with_provider(&provider, "root", start, end, Vec::new(), None);
+        let child =
+            export_span_with_provider(&provider, "child", start, end, Vec::new(), Some(&root));
+
+        assert!(root.is_valid());
+        assert_eq!(child.trace_id(), root.trace_id());
+        assert_ne!(child.span_id(), root.span_id());
+
+        let spans = exporter.0.lock().unwrap();
+        let child_data = spans.iter().find(|s| s.name == "child").unwrap();
+        assert_eq!(child_data.parent_span_id, root.span_id());
+        assert_eq!(child_data.start_time, start);
+        assert_eq!(child_data.end_time, end);
     }
 
     /// Only pins the value under the test runner's own environment: proving `OTEL_SERVICE_NAME`
