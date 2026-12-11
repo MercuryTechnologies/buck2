@@ -1140,12 +1140,8 @@ impl BootstrapBuckdClient {
         &self.info
     }
 
-    pub(crate) async fn kill(
-        &mut self,
-        reason: &str,
-        bes_drain_timeout: Duration,
-    ) -> buck2_error::Result<Pid> {
-        kill::kill(&mut self.client, &self.info, reason, bes_drain_timeout).await?;
+    pub(crate) async fn kill(&mut self, reason: &str) -> buck2_error::Result<Pid> {
+        kill::kill(&mut self.client, &self.info, reason).await?;
         Pid::from_i64(self.info.pid)
     }
 
@@ -1156,14 +1152,7 @@ impl BootstrapBuckdClient {
         reason: &str,
         graceful: Duration,
     ) -> buck2_error::Result<Pid> {
-        kill::kill_with_timeout(
-            &mut self.client,
-            &self.info,
-            reason,
-            graceful,
-            Duration::ZERO,
-        )
-        .await?;
+        kill::kill_with_timeout(&mut self.client, &self.info, reason, graceful).await?;
         Pid::from_i64(self.info.pid)
     }
 
@@ -1172,11 +1161,8 @@ impl BootstrapBuckdClient {
     }
 
     async fn kill_for_constraints_mismatch(&mut self) -> buck2_error::Result<Pid> {
-        self.kill(
-            "client expected different buckd constraints",
-            Duration::ZERO,
-        )
-        .await
+        self.kill("client expected different buckd constraints")
+            .await
     }
 
     pub fn pid(&self) -> i64 {

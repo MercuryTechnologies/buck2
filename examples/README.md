@@ -31,9 +31,3 @@ A sample project that demonstrates configuration of a bootstrap toolchain.
 Builds the Kotlin compiler from JetBrains/kotlin with the prelude's Kotlin
 toolchain. A script generates the BUCK files from a model of the compiler's
 Gradle build.
-
-## bes
-
-A check that runs buck2 against a recording Build Event Service: what a
-build, a failure and a test run send, and that `buck2 kill --bes-drain-timeout`
-delivers what the daemon still holds.
