@@ -46,6 +46,10 @@ pub(crate) fn spawn_version_control_collector(
             &repo_root,
             RevisionDataType::Status,
         )));
+        tasks.push(Box::pin(create_revision_data(
+            &repo_root,
+            RevisionDataType::Branch,
+        )));
 
         while let Some(event) = tasks.next().await {
             if let Some(error) = &event.command_error
@@ -86,6 +90,7 @@ enum RepoVcs {
 enum RevisionDataType {
     CurrentRevision,
     Status,
+    Branch,
 }
 
 async fn create_revision_data(
@@ -111,6 +116,7 @@ async fn create_hg_data(
     match revision_type {
         RevisionDataType::CurrentRevision => get_hg_revision(revision, repo_root).await,
         RevisionDataType::Status => get_hg_status(revision, repo_root).await,
+        RevisionDataType::Branch => get_hg_bookmark(revision, repo_root).await,
     }
 }
 
@@ -153,6 +159,27 @@ async fn get_hg_status(
         Ok(stdout) => revision.has_local_changes = Some(!stdout.trim().is_empty()),
         Err(e) => revision.command_error = Some(format!("{e:#}")),
     };
+}
+
+async fn get_hg_bookmark(
+    revision: &mut buck2_data::VersionControlRevision,
+    repo_root: &AbsNormPathBuf,
+) {
+    // Mercurial keeps the active bookmark's name in this file, and has no file when no
+    // bookmark is active.
+    let current = repo_root
+        .join(ForwardRelativePath::new(".hg").unwrap())
+        .join(ForwardRelativePath::new("bookmarks.current").unwrap());
+    match async_fs_util::read_to_string_if_exists(&current).await {
+        Ok(contents) => {
+            revision.branch = contents
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+        }
+        Err(e) => {
+            revision.command_error = Some(format!("Failed to read {}: {:#}", current.display(), e))
+        }
+    }
 }
 
 fn display_command(program: &str, args: &[&str]) -> String {
@@ -227,6 +254,7 @@ async fn create_git_data(
     match revision_type {
         RevisionDataType::CurrentRevision => get_git_revision(revision, repo_root).await,
         RevisionDataType::Status => get_git_status(revision, repo_root).await,
+        RevisionDataType::Branch => get_git_branch(revision, repo_root).await,
     }
 }
 
@@ -251,6 +279,19 @@ async fn get_git_status(
     // changes (they show up as `??` lines), matching the behavior of `hg status`.
     match run_git(repo_root, &["status", "--porcelain"]).await {
         Ok(stdout) => revision.has_local_changes = Some(!stdout.trim().is_empty()),
+        Err(e) => revision.command_error = Some(format!("{e:#}")),
+    }
+}
+
+async fn get_git_branch(
+    revision: &mut buck2_data::VersionControlRevision,
+    repo_root: &AbsNormPathBuf,
+) {
+    // `git branch --show-current` prints nothing on a detached HEAD.
+    match run_git(repo_root, &["branch", "--show-current"]).await {
+        Ok(stdout) => {
+            revision.branch = Some(stdout.trim().to_owned()).filter(|name| !name.is_empty())
+        }
         Err(e) => revision.command_error = Some(format!("{e:#}")),
     }
 }
@@ -414,6 +455,64 @@ mod tests {
 
         assert_eq!(revision.command_error, None);
         assert_eq!(revision.has_local_changes, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_git_branch_names_the_checked_out_branch() -> buck2_error::Result<()> {
+        let temp_dir = tempfile::tempdir()?;
+        let repo_root = temp_repo_root(&temp_dir)?;
+        init_git_repo(&repo_root).await;
+        write_file(&repo_root, "file.txt", "hello");
+        git(&repo_root, &["add", "file.txt"]).await;
+        git(&repo_root, &["commit", "-q", "-m", "initial"]).await;
+        git(&repo_root, &["switch", "-q", "-c", "feature/one"]).await;
+
+        let mut revision = VersionControlRevision::default();
+        get_git_branch(&mut revision, &repo_root).await;
+        assert_eq!(revision.command_error, None);
+        assert_eq!(revision.branch.as_deref(), Some("feature/one"));
+
+        git(&repo_root, &["switch", "-q", "-c", "feature/two"]).await;
+        let mut revision = VersionControlRevision::default();
+        get_git_branch(&mut revision, &repo_root).await;
+        assert_eq!(revision.branch.as_deref(), Some("feature/two"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_git_branch_on_a_detached_head_is_none() -> buck2_error::Result<()> {
+        let temp_dir = tempfile::tempdir()?;
+        let repo_root = temp_repo_root(&temp_dir)?;
+        init_git_repo(&repo_root).await;
+        write_file(&repo_root, "file.txt", "hello");
+        git(&repo_root, &["add", "file.txt"]).await;
+        git(&repo_root, &["commit", "-q", "-m", "initial"]).await;
+        git(&repo_root, &["switch", "-q", "--detach"]).await;
+
+        let mut revision = VersionControlRevision::default();
+        get_git_branch(&mut revision, &repo_root).await;
+        assert_eq!(revision.command_error, None);
+        assert_eq!(revision.branch, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_hg_bookmark_reads_the_active_bookmark() -> buck2_error::Result<()> {
+        let temp_dir = tempfile::tempdir()?;
+        std::fs::create_dir(temp_dir.path().join(".hg"))?;
+        let repo_root = temp_repo_root(&temp_dir)?;
+
+        let mut revision = VersionControlRevision::default();
+        get_hg_bookmark(&mut revision, &repo_root).await;
+        assert_eq!(revision.command_error, None);
+        assert_eq!(revision.branch, None);
+
+        std::fs::write(temp_dir.path().join(".hg/bookmarks.current"), "feature")?;
+        let mut revision = VersionControlRevision::default();
+        get_hg_bookmark(&mut revision, &repo_root).await;
+        assert_eq!(revision.command_error, None);
+        assert_eq!(revision.branch.as_deref(), Some("feature"));
         Ok(())
     }
 

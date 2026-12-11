@@ -159,6 +159,12 @@ for BuildBuddy to group invocations by repository and branch: Buck2 does not
 send CI variables such as `GITHUB_ACTOR` or `GITHUB_REF`, so BuildBuddy cannot
 derive them.
 
+For each command, Buck2 reports the commit checked out as `COMMIT_SHA`, whether
+there are local changes as `HAS_LOCAL_CHANGES`, and the git branch checked out,
+or Mercurial's active bookmark, as `BRANCH_NAME`. A detected branch replaces the
+`BRANCH_NAME` of `[buck2_metadata]`, so that key only matters for a checkout on
+no branch, such as CI's detached HEAD.
+
 `header` values in `[bes]` support the same `$VAR` and `${VAR}` expansion
 before Buck2 parses their `NAME=VALUE` entries.
 
