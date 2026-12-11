@@ -105,6 +105,10 @@ use crate::request::*;
 use crate::response::*;
 
 const DEFAULT_MAX_TOTAL_BATCH_SIZE: usize = 4 * 1000 * 1000;
+const DEFAULT_RETRIES: usize = 5;
+const GRPC_RETRY_INITIAL_DELAY_MILLIS: u64 = 100;
+const DEFAULT_RETRY_MAX_DELAY_MILLIS: u64 = 5000;
+const GRPC_RETRY_JITTER: f64 = 0.1;
 
 /// How long a cache that is not the engine has to give its capabilities when connecting.
 const CACHE_CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(5);
@@ -135,6 +139,95 @@ fn check_status(status: Status) -> Result<(), REClientError> {
         message: status.message,
         group: TCodeReasonGroup::UNKNOWN,
     })
+}
+
+fn tcode_is_retryable(code: TCode) -> bool {
+    matches!(
+        code,
+        TCode::CANCELLED
+            | TCode::UNKNOWN
+            | TCode::DEADLINE_EXCEEDED
+            | TCode::ABORTED
+            | TCode::INTERNAL
+            | TCode::UNAVAILABLE
+            | TCode::RESOURCE_EXHAUSTED
+    )
+}
+
+fn tcode_from_grpc_code(code: tonic::Code) -> TCode {
+    match code {
+        tonic::Code::Ok => TCode::OK,
+        tonic::Code::Cancelled => TCode::CANCELLED,
+        tonic::Code::Unknown => TCode::UNKNOWN,
+        tonic::Code::InvalidArgument => TCode::INVALID_ARGUMENT,
+        tonic::Code::DeadlineExceeded => TCode::DEADLINE_EXCEEDED,
+        tonic::Code::NotFound => TCode::NOT_FOUND,
+        tonic::Code::AlreadyExists => TCode::ALREADY_EXISTS,
+        tonic::Code::PermissionDenied => TCode::PERMISSION_DENIED,
+        tonic::Code::ResourceExhausted => TCode::RESOURCE_EXHAUSTED,
+        tonic::Code::FailedPrecondition => TCode::FAILED_PRECONDITION,
+        tonic::Code::Aborted => TCode::ABORTED,
+        tonic::Code::OutOfRange => TCode::OUT_OF_RANGE,
+        tonic::Code::Unimplemented => TCode::UNIMPLEMENTED,
+        tonic::Code::Internal => TCode::INTERNAL,
+        tonic::Code::Unavailable => TCode::UNAVAILABLE,
+        tonic::Code::DataLoss => TCode::DATA_LOSS,
+        tonic::Code::Unauthenticated => TCode::UNAUTHENTICATED,
+    }
+}
+
+fn error_tcode(err: &anyhow::Error) -> Option<TCode> {
+    err.downcast_ref::<REClientError>()
+        .map(|status| status.code)
+        .or_else(|| {
+            err.downcast_ref::<tonic::Status>()
+                .map(|status| tcode_from_grpc_code(status.code()))
+        })
+}
+
+fn is_retryable_grpc_error(err: &anyhow::Error) -> bool {
+    error_tcode(err).is_some_and(tcode_is_retryable)
+}
+
+fn jittered_retry_delay(base_delay: Duration) -> Duration {
+    let jitter_ratio = rand::random_range(-GRPC_RETRY_JITTER..=GRPC_RETRY_JITTER);
+    Duration::try_from_secs_f64(base_delay.as_secs_f64() * (1.0 + jitter_ratio))
+        .unwrap_or(base_delay)
+}
+
+async fn retry_grpc_request<T, Fut, F>(
+    retries: usize,
+    retry_max_delay: Duration,
+    mut request: F,
+) -> anyhow::Result<T>
+where
+    Fut: Future<Output = anyhow::Result<T>>,
+    F: FnMut() -> Fut,
+{
+    let mut retry_attempt = 0usize;
+    let mut next_delay = Duration::from_millis(GRPC_RETRY_INITIAL_DELAY_MILLIS);
+
+    loop {
+        match request().await {
+            Ok(response) => return Ok(response),
+            Err(err) => {
+                if retry_attempt >= retries || !is_retryable_grpc_error(&err) {
+                    return Err(normalize_re_error(err));
+                }
+
+                let delay = jittered_retry_delay(next_delay);
+                tracing::debug!(
+                    retry_attempt = retry_attempt + 1,
+                    retries,
+                    delay_ms = delay.as_millis(),
+                    "Retrying transient gRPC failure"
+                );
+                tokio::time::sleep(delay).await;
+                retry_attempt += 1;
+                next_delay = std::cmp::min(next_delay.saturating_mul(2), retry_max_delay);
+            }
+        }
+    }
 }
 
 fn ttimestamp_to(ts: &TTimestamp) -> ::prost_types::Timestamp {
@@ -192,6 +285,10 @@ pub struct RERuntimeOpts {
     find_missing_blobs_batch_size: usize,
     /// Whether to request zstd-compressed `BatchReadBlobs` responses (server supports zstd).
     batch_read_zstd: bool,
+    /// Number of retries to apply for transient gRPC errors.
+    retries: usize,
+    /// Maximum delay between retry attempts.
+    retry_max_delay_ms: u64,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -260,6 +357,10 @@ impl REClientBuilder {
         let engine_address = opts.engine_address.as_ref().context("No engine address")?;
         let interceptor = InjectHeadersInterceptor::new(&opts.http_headers)?;
         let names = BlobNames::new(opts.instance_name.clone(), digest_functions);
+        let retries = opts.retries.unwrap_or(DEFAULT_RETRIES);
+        let retry_max_delay_ms = opts
+            .retry_max_delay_ms
+            .unwrap_or(DEFAULT_RETRY_MAX_DELAY_MILLIS);
 
         let (capabilities, servers) = if opts.capabilities.unwrap_or(true) {
             // Channels for fetching capabilities are created here. Other channels are created
@@ -269,6 +370,8 @@ impl REClientBuilder {
                 interceptor: &interceptor,
                 names: &names,
                 max_decoding_message_size: opts.max_decoding_message_size,
+                retries,
+                retry_max_delay: Duration::from_millis(retry_max_delay_ms),
             };
             let capabilities = server.get_capabilities(engine_address).await?;
             let servers = server
@@ -348,6 +451,8 @@ impl REClientBuilder {
                 batch_read_zstd: capabilities
                     .supported_compressors
                     .contains(&Compressor::Zstd),
+                retries,
+                retry_max_delay_ms,
             },
             capabilities,
             names,
@@ -408,6 +513,8 @@ struct ServerOfCapabilities<'a> {
     interceptor: &'a InjectHeadersInterceptor,
     names: &'a BlobNames,
     max_decoding_message_size: Option<usize>,
+    retries: usize,
+    retry_max_delay: Duration,
 }
 
 impl ServerOfCapabilities<'_> {
@@ -420,12 +527,13 @@ impl ServerOfCapabilities<'_> {
             client = client.max_decoding_message_size(max_decoding_message_size);
         }
 
-        let response = client
-            .get_capabilities(self.names.get_capabilities())
-            .await
-            .context("Failed to query capabilities of remote")
-            .map_err(normalize_re_error)?;
-        Ok(response.into_inner())
+        retry_grpc_request(self.retries, self.retry_max_delay, || {
+            let mut client = client.clone();
+            let request = self.names.get_capabilities();
+            async move { Ok(client.get_capabilities(request).await?.into_inner()) }
+        })
+        .await
+        .context("Failed to query capabilities of remote")
     }
 
     /// What the servers of the build say of the digest functions that they have: the engine,
@@ -662,12 +770,16 @@ fn is_transient_io_error(err: &std::io::Error) -> bool {
 ///     `Code::Unknown`. Body errors on an established connection (for
 ///     example a TCP reset during a `BatchReadBlobs` response) take this
 ///     path and need the explicit downcast.
+///   - a request the server refused, see `is_refused_by_server`.
 ///
 /// `tonic::transport::Error` is not matched directly — its transient subset
 /// surfaces as an `io::Error` somewhere in the chain, which we catch above.
 /// Non-transient transport errors (TLS handshake, invalid URI) do not have
 /// an `io::Error` source, so they correctly do not retry.
 fn is_retryable(err: &anyhow::Error) -> bool {
+    if is_refused_by_server(err) {
+        return true;
+    }
     for cause in err.chain() {
         if let Some(status) = cause.downcast_ref::<tonic::Status>() {
             match status.code() {
@@ -692,6 +804,22 @@ fn is_retryable(err: &anyhow::Error) -> bool {
         }
     }
     false
+}
+
+/// Returns true for a request the server refused without processing it: one
+/// above the last stream ID of a graceful GOAWAY, which load balancers such as
+/// nginx and AWS ALB send to recycle a connection, or one reset with
+/// REFUSED_STREAM. Sending it again is safe, see
+/// <https://www.rfc-editor.org/rfc/rfc9113#section-8.7>. tonic reports the
+/// GOAWAY case as INTERNAL, so it has to be recognized from the `h2::Error`.
+fn is_refused_by_server(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.downcast_ref::<h2::Error>().is_some_and(|error| {
+            error.is_remote()
+                && ((error.is_go_away() && error.reason() == Some(h2::Reason::NO_ERROR))
+                    || error.reason() == Some(h2::Reason::REFUSED_STREAM))
+        })
+    })
 }
 
 /// Attaches an RE classification to gRPC errors, preserving the original chain
@@ -1108,31 +1236,37 @@ impl REClient {
         request: ActionResultRequest,
     ) -> impl Future<Output = anyhow::Result<ActionResultResponse>> + Send + use<'a> {
         let re_request = self.names.get_action_result(&request.digest);
-        let headers = with_re_metadata((), metadata, self.runtime_opts.use_fbcode_metadata)
-            .into_parts()
-            .0;
+        let metadata = metadata.clone();
         async move {
             let re_request = re_request?;
-            retry(|| async {
-                let res = self
-                    .action_cache_client()
-                    .await?
-                    .get_action_result(tonic::Request::from_parts(
-                        headers.clone(),
-                        Default::default(),
-                        re_request.clone(),
-                    ))
-                    .await?;
+            let res = retry_grpc_request(
+                self.runtime_opts.retries,
+                Duration::from_millis(self.runtime_opts.retry_max_delay_ms),
+                || {
+                    let metadata = metadata.clone();
+                    let re_request = re_request.clone();
+                    async move {
+                        let mut client = self.action_cache_client().await?;
+                        client
+                            .get_action_result(with_re_metadata(
+                                re_request,
+                                &metadata,
+                                self.runtime_opts.use_fbcode_metadata,
+                            ))
+                            .await
+                            .map_err(anyhow::Error::from)
+                    }
+                },
+            )
+            .await?;
 
-                Ok(ActionResultResponse {
-                    action_result: convert_action_result(
-                        res.into_inner(),
-                        self.runtime_opts.cas_ttl_secs,
-                    )?,
-                    ttl: self.runtime_opts.cas_ttl_secs,
-                })
+            Ok(ActionResultResponse {
+                action_result: convert_action_result(
+                    res.into_inner(),
+                    self.runtime_opts.cas_ttl_secs,
+                )?,
+                ttl: self.runtime_opts.cas_ttl_secs,
             })
-            .await
         }
     }
 
@@ -1143,33 +1277,39 @@ impl REClient {
     ) -> impl Future<Output = anyhow::Result<WriteActionResultResponse>> + Send + use<'a> {
         let action_result = convert_t_action_result2(&request.action_result);
         let action_digest = request.action_digest.clone();
-        let headers = with_re_metadata((), metadata, self.runtime_opts.use_fbcode_metadata)
-            .into_parts()
-            .0;
+        let metadata = metadata.clone();
         async move {
             let re_request = self
                 .names
                 .update_action_result(&action_digest, action_result?)?;
-            retry(|| async {
-                let res = self
-                    .action_cache_client()
-                    .await?
-                    .update_action_result(tonic::Request::from_parts(
-                        headers.clone(),
-                        Default::default(),
-                        re_request.clone(),
-                    ))
-                    .await?;
+            let res = retry_grpc_request(
+                self.runtime_opts.retries,
+                Duration::from_millis(self.runtime_opts.retry_max_delay_ms),
+                || {
+                    let metadata = metadata.clone();
+                    let re_request = re_request.clone();
+                    async move {
+                        let mut client = self.action_cache_client().await?;
+                        client
+                            .update_action_result(with_re_metadata(
+                                re_request,
+                                &metadata,
+                                self.runtime_opts.use_fbcode_metadata,
+                            ))
+                            .await
+                            .map_err(anyhow::Error::from)
+                    }
+                },
+            )
+            .await?;
 
-                Ok(WriteActionResultResponse {
-                    actual_action_result: convert_action_result(
-                        res.into_inner(),
-                        self.runtime_opts.cas_ttl_secs,
-                    )?,
-                    ttl_seconds: self.runtime_opts.cas_ttl_secs,
-                })
+            Ok(WriteActionResultResponse {
+                actual_action_result: convert_action_result(
+                    res.into_inner(),
+                    self.runtime_opts.cas_ttl_secs,
+                )?,
+                ttl_seconds: self.runtime_opts.cas_ttl_secs,
             })
-            .await
         }
     }
 
@@ -1255,9 +1395,7 @@ impl REClient {
         metadata: &RemoteExecutionMetadata,
         request: UploadRequest,
     ) -> impl Future<Output = anyhow::Result<UploadResponse>> + Send + use<'a> {
-        let headers = with_re_metadata((), metadata, self.runtime_opts.use_fbcode_metadata)
-            .into_parts()
-            .0;
+        let metadata = metadata.clone();
         async move {
             upload_impl(
                 &self.names,
@@ -1266,33 +1404,42 @@ impl REClient {
                 self.capabilities.max_total_batch_size,
                 self.runtime_opts.max_concurrent_uploads_per_action,
                 |re_request| {
-                    let headers = headers.clone();
+                    let metadata = metadata.clone();
                     async move {
-                        let resp = self
-                            .cas_client()
-                            .await?
-                            .batch_update_blobs(tonic::Request::from_parts(
-                                headers,
-                                Default::default(),
-                                re_request,
-                            ))
-                            .await?;
-                        Ok(resp.into_inner())
+                        retry_grpc_request(
+                            self.runtime_opts.retries,
+                            Duration::from_millis(self.runtime_opts.retry_max_delay_ms),
+                            || {
+                                let metadata = metadata.clone();
+                                let re_request = re_request.clone();
+                                async move {
+                                    let mut cas_client = self.cas_client().await?;
+                                    Ok(cas_client
+                                        .batch_update_blobs(with_re_metadata(
+                                            re_request,
+                                            &metadata,
+                                            self.runtime_opts.use_fbcode_metadata,
+                                        ))
+                                        .await?
+                                        .into_inner())
+                                }
+                            },
+                        )
+                        .await
                     }
                 },
                 |segments| {
-                    let headers = headers.clone();
+                    let metadata = metadata.clone();
                     async move {
-                        let resp = self
-                            .bytestream_client()
-                            .await?
-                            .write(tonic::Request::from_parts(
-                                headers,
-                                Default::default(),
+                        let mut bytestream_client = self.bytestream_client().await?;
+                        Ok(bytestream_client
+                            .write(with_re_metadata(
                                 segments,
+                                &metadata,
+                                self.runtime_opts.use_fbcode_metadata,
                             ))
-                            .await?;
-                        Ok(resp.into_inner())
+                            .await?
+                            .into_inner())
                     }
                 },
             )
@@ -1332,9 +1479,7 @@ impl REClient {
         metadata: &RemoteExecutionMetadata,
         request: DownloadRequest,
     ) -> impl Future<Output = anyhow::Result<DownloadResponse>> + Send + use<'a> {
-        let headers = with_re_metadata((), metadata, self.runtime_opts.use_fbcode_metadata)
-            .into_parts()
-            .0;
+        let metadata = metadata.clone();
         async move {
             download_impl(
                 &self.runtime_opts,
@@ -1343,33 +1488,53 @@ impl REClient {
                 self.bystream_compressor,
                 self.capabilities.max_total_batch_size,
                 |re_request| {
-                    let headers = headers.clone();
+                    let metadata = metadata.clone();
                     async move {
-                        let resp = self
-                            .cas_client()
-                            .await?
-                            .batch_read_blobs(tonic::Request::from_parts(
-                                headers,
-                                Default::default(),
-                                re_request,
-                            ))
-                            .await?;
-                        Ok(resp.into_inner())
+                        retry_grpc_request(
+                            self.runtime_opts.retries,
+                            Duration::from_millis(self.runtime_opts.retry_max_delay_ms),
+                            || {
+                                let metadata = metadata.clone();
+                                let re_request = re_request.clone();
+                                async move {
+                                    let mut client = self.cas_client().await?;
+                                    Ok(client
+                                        .batch_read_blobs(with_re_metadata(
+                                            re_request,
+                                            &metadata,
+                                            self.runtime_opts.use_fbcode_metadata,
+                                        ))
+                                        .await?
+                                        .into_inner())
+                                }
+                            },
+                        )
+                        .await
                     }
                 },
                 |read_request| {
-                    let headers = headers.clone();
+                    let metadata = metadata.clone();
                     async move {
-                        let response = self
-                            .bytestream_client()
-                            .await?
-                            .read(tonic::Request::from_parts(
-                                headers,
-                                Default::default(),
-                                read_request,
-                            ))
-                            .await?
-                            .into_inner();
+                        let response = retry_grpc_request(
+                            self.runtime_opts.retries,
+                            Duration::from_millis(self.runtime_opts.retry_max_delay_ms),
+                            || {
+                                let metadata = metadata.clone();
+                                let read_request = read_request.clone();
+                                async move {
+                                    let mut client = self.bytestream_client().await?;
+                                    Ok(client
+                                        .read(with_re_metadata(
+                                            read_request,
+                                            &metadata,
+                                            self.runtime_opts.use_fbcode_metadata,
+                                        ))
+                                        .await?
+                                        .into_inner())
+                                }
+                            },
+                        )
+                        .await?;
                         Ok(Box::pin(response.into_stream()))
                     }
                 },
@@ -1433,21 +1598,28 @@ impl REClient {
                 for (digest_function, digests) in by_function {
                     tracing::debug!(num_digests = digests.len(), "FindMissingBlobs");
                     let blob_digests: Vec<_> = digests.into_iter().map(tdigest_to).collect();
-                    let resp: FindMissingBlobsResponse = retry(|| async {
-                        let resp = self
-                            .cas_client()
-                            .await?
-                            .find_missing_blobs(with_re_metadata(
-                                self.names
-                                    .find_missing_blobs(digest_function, blob_digests.clone()),
-                                metadata,
-                                self.runtime_opts.use_fbcode_metadata,
-                            ))
-                            .await
-                            .context("Failed to request what blobs are not present on remote")?;
-                        Ok(resp.into_inner())
-                    })
-                    .await?;
+                    let resp: FindMissingBlobsResponse = retry_grpc_request(
+                        self.runtime_opts.retries,
+                        Duration::from_millis(self.runtime_opts.retry_max_delay_ms),
+                        || {
+                            let request = self
+                                .names
+                                .find_missing_blobs(digest_function, blob_digests.clone());
+                            async move {
+                                let mut cas_client = self.cas_client().await?;
+                                Ok(cas_client
+                                    .find_missing_blobs(with_re_metadata(
+                                        request,
+                                        metadata,
+                                        self.runtime_opts.use_fbcode_metadata,
+                                    ))
+                                    .await?
+                                    .into_inner())
+                            }
+                        },
+                    )
+                    .await
+                    .context("Failed to request what blobs are not present on remote")?;
                     missing.extend(resp.missing_blob_digests.into_iter().map(tdigest_from));
                 }
 
@@ -2376,6 +2548,9 @@ fn substitute_env_vars_impl(
 }
 
 #[cfg(test)]
+mod goaway_tests;
+
+#[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
     use std::collections::VecDeque;
@@ -2943,6 +3118,8 @@ mod tests {
             cas_ttl_secs: 0,
             find_missing_blobs_batch_size: 100,
             batch_read_zstd: false,
+            retries: DEFAULT_RETRIES,
+            retry_max_delay_ms: DEFAULT_RETRY_MAX_DELAY_MILLIS,
         }
     }
 
