@@ -421,13 +421,7 @@ async fn process_build_result(
                     .use_case,
             )
             .await;
-            (
-                res,
-                // The materializer creates these links; it does not list them yet.
-                buck2_data::CreateOutputSymlinksEnd {
-                    symlinks: Vec::new(),
-                },
-            )
+            (res, buck2_data::CreateOutputSymlinksEnd {})
         })
         .await?;
     }
