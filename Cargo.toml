@@ -9,13 +9,6 @@ rustls-native-certs = { git = "https://github.com/rustls/rustls-native-certs", r
 wezterm-color-types = { git = "https://github.com/wezterm/wezterm.git", rev = "05343b387085842b434d267f91b6b0ec157e4331" }
 wezterm-dynamic = { git = "https://github.com/wezterm/wezterm.git", rev = "05343b387085842b434d267f91b6b0ec157e4331" }
 wezterm-input-types = { git = "https://github.com/wezterm/wezterm.git", rev = "05343b387085842b434d267f91b6b0ec157e4331" }
-hyper = { git = "https://github.com/MercuryTechnologies/hyper.git", branch = "mercury/goaway-1.11.0" }
-tonic = { git = "https://github.com/MercuryTechnologies/grpc-rust.git", branch = "mercury/goaway-0.14.9" }
-# unused packages
-# tonic-health = { git = "https://github.com/MercuryTechnologies/grpc-rust.git", branch = "mercury/goaway-0.14.9" }
-# tonic-reflection = { git = "https://github.com/MercuryTechnologies/grpc-rust.git", branch = "mercury/goaway-0.14.9" }
-tonic-prost = { git = "https://github.com/MercuryTechnologies/grpc-rust.git", branch = "mercury/goaway-0.14.9" }
-tonic-prost-build = { git = "https://github.com/MercuryTechnologies/grpc-rust.git", branch = "mercury/goaway-0.14.9" }
 
 [patch."https://github.com/wez/finl_unicode.git"]
 finl_unicode = { git = "https://github.com/dahosek/finl_unicode.git", rev = "a1892f26245529f2ef3877a9ebd610c96cec07a6" }
