@@ -2281,7 +2281,10 @@ impl BazelEventConverter {
                     .and_then(|m| first_metadata(m, &["HOST", "BUILD_HOST", "hostname", "host"]))
                     .or_else(|| env::var("HOSTNAME").ok())
                     .unwrap_or_default(),
-                user: reported_user(metadata).unwrap_or_default(),
+                user: metadata
+                    .and_then(|m| first_metadata(m, &["USER", "BUILD_USER", "username", "user"]))
+                    .or_else(|| env::var("USER").ok())
+                    .unwrap_or_default(),
             })),
             last_message: false,
         }
@@ -4043,7 +4046,12 @@ fn workspace_status_event_from_metadata(
         "BUILD_EMBED_LABEL",
         first_metadata_opt(metadata, &["BUILD_EMBED_LABEL", "EMBED_LABEL"]).unwrap_or_default(),
     );
-    add_workspace_item(&mut items, "BUILD_USER", reported_user(metadata));
+    add_workspace_item(
+        &mut items,
+        "BUILD_USER",
+        first_metadata_opt(metadata, &["USER", "BUILD_USER", "username", "user"])
+            .or_else(|| env::var("USER").ok()),
+    );
     add_workspace_item(
         &mut items,
         "BUILD_HOST",
@@ -4149,32 +4157,6 @@ fn add_workspace_item_value(
     });
 }
 
-/// The user BuildBuddy shows for an invocation: one named in the metadata, else the CI
-/// system's actor, else the machine's user. On a CI runner the machine's user is the
-/// runner's account, the same for every build, so the actor comes first.
-fn reported_user(metadata: Option<&IntentionallyStdHashMap<String, String>>) -> Option<String> {
-    reported_user_with(metadata, |key| env::var(key).ok())
-}
-
-/// The variables in which CI systems name who started a build, as BuildBuddy reads them.
-const CI_ACTOR_VARS: [&str; 4] = [
-    "GITHUB_ACTOR",
-    "BUILDKITE_BUILD_CREATOR",
-    "GITLAB_USER_NAME",
-    "CIRCLE_USERNAME",
-];
-
-fn reported_user_with(
-    metadata: Option<&IntentionallyStdHashMap<String, String>>,
-    env: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
-    let non_empty = |key: &str| env(key).filter(|value| !value.is_empty());
-    first_metadata_opt(metadata, &["USER", "BUILD_USER"])
-        .or_else(|| CI_ACTOR_VARS.into_iter().find_map(non_empty))
-        .or_else(|| first_metadata_opt(metadata, &["username", "user"]))
-        .or_else(|| non_empty("USER"))
-}
-
 fn add_metadata_alias(metadata: &mut BTreeMap<String, String>, key: &str, value: Option<String>) {
     if let Some(value) = value
         && !value.is_empty()
@@ -4229,7 +4211,11 @@ fn build_metadata_from_command(
     add_metadata_alias(
         &mut metadata,
         "USER",
-        reported_user(Some(&command.metadata)),
+        first_metadata(
+            &command.metadata,
+            &["USER", "BUILD_USER", "username", "user"],
+        )
+        .or_else(|| env::var("USER").ok()),
     );
     add_metadata_alias(
         &mut metadata,
@@ -4307,7 +4293,11 @@ fn build_metadata_from_invocation(
     add_metadata_alias(
         &mut metadata,
         "USER",
-        reported_user(invocation_metadata(record)),
+        first_metadata_opt(
+            invocation_metadata(record),
+            &["USER", "BUILD_USER", "username", "user"],
+        )
+        .or_else(|| env::var("USER").ok()),
     );
     add_metadata_alias(
         &mut metadata,
@@ -7633,54 +7623,6 @@ mod tests {
     // BuildBuddy's key for who may read an invocation (https://www.buildbuddy.io/docs/guide-metadata/).
     const BUILDBUDDY_VISIBILITY_KEY: &str = "VISIBILITY";
 
-    /// The user a fixture's machine user reports as: under CI, as when these tests run in
-    /// GitHub Actions, the actor comes first.
-    fn fixture_user(machine_user: &str) -> String {
-        CI_ACTOR_VARS
-            .into_iter()
-            .find_map(|key| env::var(key).ok().filter(|value| !value.is_empty()))
-            .unwrap_or_else(|| machine_user.to_owned())
-    }
-
-    #[test]
-    fn reported_user_prefers_explicit_user_then_ci_actor_then_machine_user() {
-        let metadata = |pairs: &[(&str, &str)]| -> IntentionallyStdHashMap<String, String> {
-            pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |key: &str| {
-                pairs
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| (*v).to_owned())
-            }
-        };
-        let machine = metadata(&[("username", "gha-runner")]);
-
-        assert_eq!(
-            reported_user_with(Some(&machine), env(&[("GITHUB_ACTOR", "octocat")])),
-            Some("octocat".to_owned())
-        );
-        assert_eq!(
-            reported_user_with(
-                Some(&metadata(&[("USER", "alice"), ("username", "gha-runner")])),
-                env(&[("GITHUB_ACTOR", "octocat")])
-            ),
-            Some("alice".to_owned())
-        );
-        assert_eq!(
-            reported_user_with(Some(&machine), env(&[("GITHUB_ACTOR", ""), ("USER", "x")])),
-            Some("gha-runner".to_owned())
-        );
-        assert_eq!(
-            reported_user_with(None, env(&[("USER", "bob")])),
-            Some("bob".to_owned())
-        );
-    }
-
     fn trace_event(data: buck2_data::buck_event::Data) -> buck2_data::BuckEvent {
         buck2_data::BuckEvent {
             timestamp: Some(Timestamp {
@@ -7867,7 +7809,7 @@ mod tests {
         assert_eq!(started.start_time_millis, 1_000);
         assert_eq!(started.server_pid, i64::from(std::process::id()));
         assert_eq!(started.host, "workstation");
-        assert_eq!(started.user, fixture_user("alice"));
+        assert_eq!(started.user, "alice");
         assert!(
             events[0]
                 .children
@@ -7965,7 +7907,7 @@ mod tests {
         );
         assert_eq!(
             build_metadata.metadata.get("USER").map(String::as_str),
-            Some(fixture_user("alice").as_str())
+            Some("alice")
         );
         assert_eq!(
             build_metadata.metadata.get("HOST").map(String::as_str),
@@ -9535,10 +9477,7 @@ mod tests {
                 .find(|item| item.key == key)
                 .map(|item| item.value.as_str())
         };
-        assert_eq!(
-            workspace_item("BUILD_USER"),
-            Some(fixture_user("alice").as_str())
-        );
+        assert_eq!(workspace_item("BUILD_USER"), Some("alice"));
         assert_eq!(workspace_item("BUILD_HOST"), Some("workstation"));
         assert_eq!(workspace_item("BUILD_TIMESTAMP"), Some("2"));
         assert_eq!(
@@ -9557,7 +9496,7 @@ mod tests {
             .expect("build metadata");
         assert_eq!(
             build_metadata.metadata.get("USER").map(String::as_str),
-            Some(fixture_user("alice").as_str())
+            Some("alice")
         );
         assert_eq!(
             build_metadata
@@ -9639,7 +9578,7 @@ mod tests {
         assert_eq!(started.1.working_directory, "/repo/subdir");
         assert_eq!(started.1.workspace_directory, "/repo");
         assert_eq!(started.1.host, "workstation");
-        assert_eq!(started.1.user, fixture_user("alice"));
+        assert_eq!(started.1.user, "alice");
         assert!(
             started
                 .0
