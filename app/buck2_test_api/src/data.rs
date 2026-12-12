@@ -123,13 +123,22 @@ pub struct TestResult {
     pub duration: Option<Duration>,
     // the max memory used by the test
     pub max_memory_used_bytes: Option<u64>,
-    // the output of the test execution (combining stdout and stderr)
+    /// What the runner has to say about this result beyond its status and message: a case's
+    /// own output, or why a run could not be judged. A run's process output is not repeated
+    /// here; see `output_run`.
     pub details: String,
     /// When the test started, by the wall clock (realtime, not monotonic) of the machine it ran
     /// on. For a remote run that is not buck2's clock, so it is only as comparable with buck2's
     /// own timestamps as the two machines' clocks agree.
     pub start_time: Option<SystemTime>,
+    /// Set when this result is the verdict on a whole run of the test rather than on one of its
+    /// cases, so the run's output is this result's output.
+    pub output_run: Option<TestRunId>,
 }
+
+/// Identifies one run of a test, as [`ExecutionResult2::run`] reports it.
+#[derive(PartialEq, Eq, Hash, Debug, Clone, Copy, Dupe)]
+pub struct TestRunId(pub u64);
 
 /// different possible test results
 #[derive(PartialEq, Eq, Debug, Clone, Dupe)]
@@ -475,6 +484,8 @@ pub struct ExecutionResult2 {
     /// seems to have very little value. We just validate it's sent.
     pub execution_details: ExecutionDetails,
     pub command_execution: Option<buck2_data::CommandExecution>,
+    /// The run, for a run of a test. None for a listing.
+    pub run: Option<TestRunId>,
 }
 
 pub enum CancellationReason {

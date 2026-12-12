@@ -52,6 +52,7 @@ use crate::data::RemoteFile;
 use crate::data::RemoteObject;
 use crate::data::TestExecutable;
 use crate::data::TestResult;
+use crate::data::TestRunId;
 use crate::data::TestStage;
 use crate::data::TestStatus;
 
@@ -399,6 +400,7 @@ impl TryFrom<buck2_test_proto::TestResult> for TestResult {
             details,
             max_memory_used_bytes,
             start_time,
+            output_run_id,
         } = s;
 
         let duration = duration
@@ -427,6 +429,7 @@ impl TryFrom<buck2_test_proto::TestResult> for TestResult {
             max_memory_used_bytes,
             details,
             start_time,
+            output_run: output_run_id.map(TestRunId),
         })
     }
 }
@@ -460,6 +463,7 @@ impl TryInto<buck2_test_proto::TestResult> for TestResult {
                         .try_into()
                 })
                 .transpose()?,
+            output_run_id: self.output_run.map(|run| run.0),
         })
     }
 }
@@ -945,6 +949,7 @@ impl TryInto<buck2_test_proto::ExecutionResult2> for ExecutionResult2 {
             execution_details: Some(self.execution_details),
             max_memory_used_bytes: self.max_memory_used_bytes,
             command_execution: self.command_execution,
+            run_id: self.run.map(|run| run.0),
         })
     }
 }
@@ -963,6 +968,7 @@ impl TryFrom<buck2_test_proto::ExecutionResult2> for ExecutionResult2 {
             execution_details,
             max_memory_used_bytes,
             command_execution,
+            run_id,
         } = s;
         let status = status
             .internal_error("Missing `status`")?
@@ -1016,6 +1022,7 @@ impl TryFrom<buck2_test_proto::ExecutionResult2> for ExecutionResult2 {
             max_memory_used_bytes,
             execution_details,
             command_execution,
+            run: run_id.map(TestRunId),
         })
     }
 }
@@ -1427,6 +1434,7 @@ mod tests {
             execution_details: Default::default(),
             max_memory_used_bytes: None,
             command_execution: None,
+            run: Some(TestRunId(7)),
         };
         assert_roundtrips::<buck2_test_proto::ExecutionResult2, ExecutionResult2>(&result);
     }

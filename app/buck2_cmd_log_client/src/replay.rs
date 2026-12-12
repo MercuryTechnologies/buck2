@@ -27,6 +27,8 @@ use buck2_client_ctx::signal_handler::with_simple_sigint_handler;
 use buck2_client_ctx::subscribers::superconsole::timekeeper::Clock;
 use buck2_client_ctx::subscribers::superconsole::timekeeper::Timekeeper;
 use buck2_client_ctx::subscribers::superconsole::timekeeper::duration_between_timestamps;
+use buck2_client_ctx::subscribers::test_output_filter::TestOutputMode;
+use buck2_client_ctx::subscribers::test_output_filter::test_output_console;
 use buck2_client_ctx::ticker::Tick;
 use buck2_error::ErrorTag;
 use buck2_event_log::read::EventLogPathBuf;
@@ -162,6 +164,7 @@ impl BuckSubcommand for ReplayCommand {
                 None,
             );
 
+            let console = test_output_console(console, TestOutputMode::All);
             let mut events_ctx = EventsCtx::new(None, vec![console]);
             let res = DaemonEventsCtx::without_tailers(&mut events_ctx)
                 .unpack_stream::<_, ReplayResult, _>(

@@ -748,6 +748,9 @@ async fn test_inner(
                             if !test_result.details.ends_with('\n') {
                                 failed_test_output.push('\n');
                             }
+                        } else if test_result.output_run.is_some() {
+                            // The console showed this result with its run's output.
+                            found_individual_outputs = true;
                         }
                     }
                     _ => {

@@ -112,15 +112,12 @@ impl Buck2TestRunner {
             // executor, so no need to hold back on requests here.
             .buffer_unordered(10000)
             // If any individual test failed, consider the entire run to have failed.
-            .try_fold(
-                RunVerdict::Pass,
-                |run_verdict, target_verdict| async move {
-                    buck2_error::Ok(match (run_verdict, target_verdict) {
-                        (RunVerdict::Pass, RunVerdict::Pass) => RunVerdict::Pass,
-                        _ => RunVerdict::Fail,
-                    })
-                },
-            )
+            .try_fold(RunVerdict::Pass, |run_verdict, target_verdict| async move {
+                buck2_error::Ok(match (run_verdict, target_verdict) {
+                    (RunVerdict::Pass, RunVerdict::Pass) => RunVerdict::Pass,
+                    _ => RunVerdict::Fail,
+                })
+            })
             .await;
 
         self.orchestrator_client
@@ -228,7 +225,9 @@ fn results_output_name() -> OutputName {
 }
 
 /// What the test wrote to `TEST_RESULTS_OUTPUT_FILE`, if it wrote anything.
-async fn read_results_file(execution_result: &ExecutionResult2) -> buck2_error::Result<Option<String>> {
+async fn read_results_file(
+    execution_result: &ExecutionResult2,
+) -> buck2_error::Result<Option<String>> {
     let Some(output) = execution_result.outputs.get(&results_output_name()) else {
         return Ok(None);
     };
@@ -270,10 +269,7 @@ async fn test_results(
         Err(e) => Some(vec![Verdict {
             case: None,
             status: TestStatus::FATAL,
-            msg: Some(format!(
-                "Could not read {}",
-                test_results_output::ENV_VAR
-            )),
+            msg: Some(format!("Could not read {}", test_results_output::ENV_VAR)),
             duration: None,
             start_time: None,
             details: format!("{e:#}"),
@@ -294,6 +290,7 @@ async fn test_results(
                 details: verdict.details,
                 max_memory_used_bytes: None,
                 start_time: verdict.start_time,
+                output_run: None,
             },
             None => TestResult {
                 target,
@@ -301,27 +298,13 @@ async fn test_results(
                 status: verdict.status,
                 msg: verdict.msg,
                 duration: Some(execution_result.execution_time),
-                details: if verdict.details.is_empty() {
-                    process_output(&execution_result)
-                } else {
-                    format!(
-                        "{}\n{}",
-                        verdict.details.trim_end(),
-                        process_output(&execution_result)
-                    )
-                },
+                details: verdict.details,
                 max_memory_used_bytes: execution_result.max_memory_used_bytes,
                 start_time: Some(execution_result.start_time),
+                output_run: execution_result.run,
             },
         })
         .collect()
-}
-
-fn process_output(execution_result: &ExecutionResult2) -> String {
-    format!(
-        "---- STDOUT ----\n{:?}\n---- STDERR ----\n{:?}\n",
-        execution_result.stdout, execution_result.stderr
-    )
 }
 
 fn get_test_result(
@@ -342,9 +325,10 @@ fn get_test_result(
         status,
         msg: None,
         duration: Some(execution_result.execution_time),
-        details: process_output(&execution_result),
+        details: String::new(),
         max_memory_used_bytes: execution_result.max_memory_used_bytes,
         start_time: Some(execution_result.start_time),
+        output_run: execution_result.run,
     }
 }
 

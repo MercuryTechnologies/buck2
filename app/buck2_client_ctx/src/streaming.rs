@@ -60,7 +60,7 @@ use crate::subscribers::superconsole::timekeeper::RealtimeClock;
 use crate::subscribers::superconsole::timekeeper::Timekeeper;
 use crate::subscribers::test_id_writer::TestIdWriter;
 use crate::subscribers::test_output_filter::TestOutputMode;
-use crate::subscribers::test_output_filter::filter_console;
+use crate::subscribers::test_output_filter::test_output_console;
 
 const HEALTH_CHECK_CHANNEL_SIZE: usize = 100;
 
@@ -117,7 +117,7 @@ fn update_events_ctx<T: StreamingCommand>(
         health_check_display_reports_receiver,
         bes_results_url,
     );
-    subscribers.push(filter_console(
+    subscribers.push(test_output_console(
         console_subscriber,
         cmd.console_test_output(),
     ));

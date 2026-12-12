@@ -88,6 +88,7 @@ use buck2_data::TestDiscovery;
 use buck2_data::TestDiscoveryEnd;
 use buck2_data::TestDiscoveryStart;
 use buck2_data::TestRunEnd;
+use buck2_data::TestRunReused;
 use buck2_data::TestRunStart;
 use buck2_data::TestSessionInfo;
 use buck2_data::TestSuite;
@@ -98,6 +99,7 @@ use buck2_error::ErrorTag;
 use buck2_error::conversion::from_any_with_tag;
 use buck2_error::internal_error;
 use buck2_events::dispatch::EventDispatcher;
+use buck2_events::span::SpanId;
 use buck2_execute::artifact::fs::ExecutorFs;
 use buck2_execute::artifact_value::ArtifactValue;
 use buck2_execute::digest_config::DigestConfig;
@@ -176,9 +178,11 @@ use buck2_test_api::data::Output;
 use buck2_test_api::data::PrepareForLocalExecutionResult;
 use buck2_test_api::data::RequiredLocalResources;
 use buck2_test_api::data::TestResult;
+use buck2_test_api::data::TestRunId;
 use buck2_test_api::data::TestStage;
 use buck2_test_api::data::convert::host_sharing_requirements_to_grpc;
 use buck2_test_api::protocol::TestOrchestrator;
+use buck2_wrapper_common::invocation_id::TraceId;
 use derive_more::From;
 use dice::DiceComputations;
 use dice::DiceTransaction;
@@ -551,6 +555,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             execution_kind,
             outputs,
             command_execution,
+            run,
             ..
         } = prepare_and_execute(
             &mut self.dice.dupe().ctx(),
@@ -575,6 +580,19 @@ impl<'a> BuckTestOrchestrator<'a> {
         .await?;
 
         Self::require_alive(self.liveliness_observer.dupe()).await?;
+
+        if let Some(run) = &run
+            && run.trace_id != *self.events.trace_id()
+        {
+            self.events
+                .instant_event(buck2_data::instant_event::Data::TestRunReused(Box::new(
+                    TestRunReused {
+                        run_span_id: run.span_id.into(),
+                        suite: Some(run.suite.clone()),
+                        command_report: command_execution.clone(),
+                    },
+                )));
+        }
 
         let mut output_map = BuckMutMap::default();
         let mut outputs_to_materialize = vec![];
@@ -655,6 +673,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             },
             max_memory_used_bytes: timing.execution_stats.and_then(|s| s.memory_peak),
             command_execution,
+            run: run.map(|run| TestRunId(run.span_id.into())),
         })
     }
 
@@ -1387,6 +1406,22 @@ struct ExecuteData {
     pub command_execution: Option<buck2_data::CommandExecution>,
     #[allocative(skip)]
     pub waiting_data: WaitingData,
+    /// The run of the test, for a test (not a listing).
+    pub run: Option<TestRunRecord>,
+}
+
+/// Where a run of a test is recorded. DICE can hand an execution to a later command, whose
+/// event log does not have the run's span; that command records the run with a
+/// `TestRunReused`.
+#[derive(Allocative, Clone)]
+struct TestRunRecord {
+    /// The run's `TestRun` span.
+    span_id: SpanId,
+    /// The command whose event log has that span.
+    #[allocative(skip)]
+    trace_id: TraceId,
+    #[allocative(skip)]
+    suite: TestSuite,
 }
 
 impl BuckTestOrchestrator<'_> {
@@ -1451,6 +1486,7 @@ impl BuckTestOrchestrator<'_> {
 
         // instrument execution with a span.
         // TODO(brasselsprouts): migrate this into the executor to get better accuracy.
+        let mut run = None;
         let command_exec_result = match stage {
             TestStage::Listing { suite, cacheable } => {
                 let start = TestDiscoveryStart {
@@ -1532,8 +1568,14 @@ impl BuckTestOrchestrator<'_> {
                 let start = TestRunStart {
                     suite: test_suite.clone(),
                 };
-                let (result, cached) = events
-                    .span_async(start, async move {
+                let span = events.create_span(start);
+                run = test_suite.clone().map(|suite| TestRunRecord {
+                    span_id: span.span_id(),
+                    trace_id: events.trace_id().dupe(),
+                    suite,
+                });
+                let (result, cached) = span
+                    .wrap_future(async move {
                         let (result, cached) = if re_cache_enabled {
                             match executor
                                 .action_cache(manager, &prepared_command, cancellation)
@@ -1646,6 +1688,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                run,
             },
             CommandExecutionStatus::Failure { execution_kind, .. }
             | CommandExecutionStatus::WorkerFailure { execution_kind } => ExecuteData {
@@ -1659,6 +1702,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                run,
             },
             CommandExecutionStatus::TimedOut {
                 duration,
@@ -1672,6 +1716,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                run,
             },
             CommandExecutionStatus::Error {
                 error,
@@ -1688,6 +1733,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                run,
             },
             CommandExecutionStatus::Cancelled {
                 execution_kind: _,
@@ -3375,6 +3421,7 @@ mod tests {
                     details: "1".to_owned(),
                     max_memory_used_bytes: None,
                     start_time: None,
+                    output_run: None,
                 })
                 .await?;
 
@@ -3388,6 +3435,7 @@ mod tests {
                     details: "2".to_owned(),
                     max_memory_used_bytes: None,
                     start_time: None,
+                    output_run: None,
                 })
                 .await?;
 
@@ -3411,6 +3459,7 @@ mod tests {
                     details: "1".to_owned(),
                     max_memory_used_bytes: None,
                     start_time: None,
+                    output_run: None,
                 }),
                 ExecutorMessage::TestResult(TestResult {
                     target,
@@ -3422,6 +3471,7 @@ mod tests {
                     details: "2".to_owned(),
                     max_memory_used_bytes: None,
                     start_time: None,
+                    output_run: None,
                 }),
                 ExecutorMessage::ExitCode(0),
             ]
