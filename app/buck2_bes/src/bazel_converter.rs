@@ -1287,6 +1287,8 @@ pub struct BazelEventConverter {
     /// The remote services the build's `[buck2_re_client]` names, which the canonical
     /// command line reports as options because buck2's own flags never spell them.
     remote_services: BesRemoteServices,
+    /// What the forwarding helper's spool left out so far: messages and bytes.
+    spool_gap: Option<(u64, u64)>,
 }
 
 impl BazelEventConverter {
@@ -1303,6 +1305,24 @@ impl BazelEventConverter {
 
     pub fn set_remote_services(&mut self, remote_services: BesRemoteServices) {
         self.remote_services = remote_services;
+    }
+
+    /// Records that the forwarding helper's spool, full, left out `messages` of the command's
+    /// messages so far, `bytes` of them, and returns the build metadata that says so on the
+    /// invocation page. The invocation's `buck2-invocation.json` log says so too.
+    pub fn note_spool_gap(&mut self, messages: u64, bytes: u64) -> Vec<bep::BuildEvent> {
+        self.spool_gap = Some((messages, bytes));
+        let event = self.build_metadata_event(&BTreeMap::from([
+            ("BES_EVENTS_NOT_SPOOLED".to_owned(), messages.to_string()),
+            ("BES_BYTES_NOT_SPOOLED".to_owned(), bytes.to_string()),
+        ]));
+        if self.saw_started {
+            vec![event]
+        } else {
+            // Like the other events before the command's start, it waits for the start.
+            self.pending_pre_start_events.push(event);
+            Vec::new()
+        }
     }
 
     pub fn convert(
@@ -1477,6 +1497,7 @@ impl BazelEventConverter {
                         command,
                         outcome,
                         &self.command_profile,
+                        self.spool_gap,
                     ),
                     events,
                 );
@@ -1805,7 +1826,11 @@ impl BazelEventConverter {
                     top_level_artifact_metrics(&self.top_level_targets, &self.target_outputs),
                 ));
                 self.push_build_tool_logs(
-                    build_tool_logs_event_from_invocation(record, &self.command_profile),
+                    build_tool_logs_event_from_invocation(
+                        record,
+                        &self.command_profile,
+                        self.spool_gap,
+                    ),
                     events,
                 );
             }
@@ -4177,7 +4202,7 @@ fn default_configuration_event() -> bep::BuildEvent {
             mnemonic: DEFAULT_CONFIGURATION_ID.to_owned(),
             platform_name: String::new(),
             cpu: env::consts::ARCH.to_owned(),
-            make_variable: IntentionallyStdHashMap::new(),
+            make_variable: BTreeMap::new(),
             is_tool: false,
         })),
         last_message: false,
@@ -5825,10 +5850,11 @@ fn build_tool_logs_event_from_command_end(
     command: &buck2_data::CommandEnd,
     outcome: CommandOutcome,
     profile: &CommandProfileBuilder,
+    spool_gap: Option<(u64, u64)>,
 ) -> bep::BuildEvent {
     let command_name = command_end_name(command);
     let duration_ms = optional_duration_millis(span_end.duration.as_ref());
-    let summary = serde_json::json!({
+    let mut summary = serde_json::json!({
         "tool": BUILD_TOOL_VERSION,
         "command": command_name,
         "outcome": outcome.outcome_name(),
@@ -5837,6 +5863,7 @@ fn build_tool_logs_event_from_command_end(
             "command": duration_ms,
         },
     });
+    add_spool_gap(&mut summary, spool_gap);
     let summary = serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".to_owned());
     let mut logs = vec![file_with_contents("buck2-invocation.json", summary)];
     if let Some(profile) = profile.command_end_profile_gzip(event, span_end, command, outcome) {
@@ -5845,13 +5872,28 @@ fn build_tool_logs_event_from_command_end(
     build_tool_logs_event(logs)
 }
 
+/// The spool's gap, in `buck2-invocation.json`, when the forwarding helper's spool left messages
+/// out.
+fn add_spool_gap(summary: &mut serde_json::Value, spool_gap: Option<(u64, u64)>) {
+    if let (Some((messages, bytes)), Some(summary)) = (spool_gap, summary.as_object_mut()) {
+        summary.insert(
+            "bes_spool".to_owned(),
+            serde_json::json!({
+                "events_not_spooled": messages,
+                "bytes_not_spooled": bytes,
+            }),
+        );
+    }
+}
+
 fn build_tool_logs_event_from_invocation(
     record: &buck2_data::InvocationRecord,
     profile: &CommandProfileBuilder,
+    spool_gap: Option<(u64, u64)>,
 ) -> bep::BuildEvent {
     let target_patterns = target_patterns_from_invocation(record);
     let command_name = invocation_command_name(record);
-    let summary = serde_json::json!({
+    let mut summary = serde_json::json!({
         "tool": BUILD_TOOL_VERSION,
         "command": command_name,
         "outcome": invocation_outcome_name(record.outcome),
@@ -5900,6 +5942,7 @@ fn build_tool_logs_event_from_invocation(
             "has_end_of_stream": record.has_end_of_stream,
         },
     });
+    add_spool_gap(&mut summary, spool_gap);
     let summary = serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".to_owned());
     let mut logs = vec![file_with_contents("buck2-invocation.json", summary)];
     if let Some(profile) = profile

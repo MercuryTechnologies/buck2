@@ -39,9 +39,9 @@ use crate::bes_client::BesChannelSettings;
 use crate::bes_client::BesConfig;
 use crate::bes_client::BesEventFormat;
 use crate::bes_client::BesTls;
-use crate::bes_client::DEFAULT_REPLAY_SPILL_MAX_BYTES;
 use crate::bes_client::DEFAULT_RETRY_WINDOW_SECS;
 use crate::env::expand_bes_config_env_vars_reporting;
+use crate::spool::DEFAULT_SPOOL_MAX_BYTES;
 
 const RE: &str = "buck2_re_client";
 
@@ -383,18 +383,8 @@ where
         remote_cache: shared || set("action_cache_address") || set("cas_address"),
         remote_executor: shared || set("engine_address"),
     };
-    let re_client_cas_address = get_trimmed(config, RE, "cas_address")
-        .or_else(|| get_trimmed(config, RE, "address"))
-        .map(|address| grpc_backend(&address, re_tls_key).0);
-
     let defaults = BesConfig::default();
     let bes = BesConfig {
-        buffer_size: config
-            .parse(BuckconfigKeyRef {
-                section: "bes",
-                property: "buffer_size",
-            })?
-            .unwrap_or(defaults.buffer_size),
         retry_backoff: config
             .parse::<u64>(BuckconfigKeyRef {
                 section: "bes",
@@ -402,12 +392,6 @@ where
             })?
             .map(Duration::from_millis)
             .unwrap_or(defaults.retry_backoff),
-        retry_attempts: config
-            .parse(BuckconfigKeyRef {
-                section: "bes",
-                property: "retry_attempts",
-            })?
-            .unwrap_or(defaults.retry_attempts),
         retry_window: Duration::from_secs(
             config
                 .parse(BuckconfigKeyRef {
@@ -416,46 +400,23 @@ where
                 })?
                 .unwrap_or(DEFAULT_RETRY_WINDOW_SECS),
         ),
-        replay_spill_dir: None,
-        replay_spill_max_bytes: config
+        spool_max_bytes: config
             .parse(BuckconfigKeyRef {
                 section: "bes",
-                property: "replay_spill_max_bytes",
+                property: "spool_max_bytes",
             })?
-            .unwrap_or(DEFAULT_REPLAY_SPILL_MAX_BYTES),
-        message_batch_size: config.parse(BuckconfigKeyRef {
-            section: "bes",
-            property: "message_batch_size",
-        })?,
+            .unwrap_or(DEFAULT_SPOOL_MAX_BYTES),
         bes_backend: Some(backend),
         bes_headers: headers,
         bes_tls,
         build_metadata,
         event_format,
-        // The artifact uploader could dial `re_client_cas_address` with these headers and TLS
-        // files, but uploads stay off until they are tested against a CAS; see DESIGN-2.md.
-        bazel_artifact_upload: false,
         upload_successful_action_events: config
             .parse(BuckconfigKeyRef {
                 section: "bes",
                 property: "upload_successful_action_events",
             })?
             .unwrap_or(true),
-        bazel_artifact_upload_backend: get_trimmed(config, "bes", "bazel_artifact_upload_backend"),
-        re_client_cas_address,
-        bazel_artifact_upload_instance_name: get_trimmed(
-            config,
-            "bes",
-            "bazel_artifact_upload_instance_name",
-        ),
-        re_client_instance_name: get_trimmed(config, RE, "instance_name"),
-        bazel_artifact_uri_authority: get_trimmed(config, "bes", "bazel_artifact_uri_authority"),
-        bazel_artifact_upload_max_bytes: config
-            .parse(BuckconfigKeyRef {
-                section: "bes",
-                property: "bazel_artifact_upload_max_bytes",
-            })?
-            .unwrap_or(defaults.bazel_artifact_upload_max_bytes),
         channel: BesChannelSettings {
             grpc_keepalive_time_secs: config.parse(BuckconfigKeyRef {
                 section: RE,
@@ -472,10 +433,6 @@ where
             tcp_keepalive_secs: config.parse(BuckconfigKeyRef {
                 section: RE,
                 property: "tcp_keepalive_secs",
-            })?,
-            bytestream_progress_timeout_secs: config.parse(BuckconfigKeyRef {
-                section: RE,
-                property: "bytestream_progress_timeout_secs",
             })?,
         },
         remote_services,
@@ -616,6 +573,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_spool_cap_has_a_default_and_a_key() {
+        let dir = project();
+        let config = load(dir.path(), &["buck2", "build"]).await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert_eq!(bes.spool_max_bytes, DEFAULT_SPOOL_MAX_BYTES);
+        let config = load(
+            dir.path(),
+            &["buck2", "build", "-c", "bes.spool_max_bytes=1048576"],
+        )
+        .await;
+        let (bes, _) = on(resolve(&config, &EnvOverrides::default(), env_none).unwrap());
+        assert_eq!(bes.spool_max_bytes, 1048576);
+    }
+
+    #[tokio::test]
     async fn re_client_connection_borrows_endpoint_headers_and_tls() {
         let dir = tempfile::tempdir().unwrap();
         write(
@@ -632,12 +604,7 @@ mod tests {
             vec![("x-api-key".to_owned(), "k".to_owned())]
         );
         assert_eq!(bes.bes_tls.ca_certs.as_deref(), Some("ca.pem"));
-        assert_eq!(
-            bes.re_client_cas_address.as_deref(),
-            Some("grpcs://re.example:443")
-        );
         assert!(bes.remote_services.remote_cache && bes.remote_services.remote_executor);
-        assert!(!bes.bazel_artifact_upload);
 
         match resolve(&config, &EnvOverrides::default(), env_none).unwrap() {
             Resolved::Off(reason) => {

@@ -22,6 +22,7 @@ fn main() -> io::Result<()> {
         "proto/strategy_policy.proto",
     ];
 
-    let builder = buck2_protoc_dev::configure();
+    // Maps encode in key order, so a stream resent after a failure carries the same bytes.
+    let builder = buck2_protoc_dev::configure().btree_map(".");
     unsafe { builder.setup_protoc() }.compile(proto_files, &["."])
 }
