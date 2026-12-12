@@ -76,10 +76,58 @@ struct CompletedTargetState {
 /// and TestSummary wait here until its cases are in, or the results end.
 #[derive(Debug)]
 struct HeldTestEnd {
-    event: buck2_data::BuckEvent,
-    span_end: buck2_data::SpanEndEvent,
-    test_end: buck2_data::TestRunEnd,
+    attempt: TestRunAttempt,
     expected_cases: usize,
+}
+
+/// A run of a test, as a BEP TestResult and TestSummary report it.
+#[derive(Clone, Debug)]
+struct TestRunAttempt {
+    test_end: buck2_data::TestRunEnd,
+    start_time: Option<Timestamp>,
+    end_time: Option<Timestamp>,
+    duration: Option<prost_types::Duration>,
+    /// An earlier command ran the test, and this one reused its result.
+    cached_locally: bool,
+}
+
+impl TestRunAttempt {
+    /// A run this command executed, from its span's end.
+    fn ran(
+        event: &buck2_data::BuckEvent,
+        span_end: &buck2_data::SpanEndEvent,
+        test_end: &buck2_data::TestRunEnd,
+    ) -> Self {
+        Self {
+            test_end: test_end.clone(),
+            start_time: start_time_from_span_end(span_end, event.timestamp.as_ref()),
+            end_time: event.timestamp,
+            duration: test_duration(test_end.command_report.as_ref()).or(span_end.duration),
+            cached_locally: false,
+        }
+    }
+
+    /// A run an earlier command executed, reported when it ran there.
+    fn reused(reused: &buck2_data::TestRunReused) -> Self {
+        let duration = test_duration(reused.command_report.as_ref());
+        let start_time = reused
+            .command_report
+            .as_ref()
+            .and_then(|command| command.details.as_ref())
+            .and_then(|details| details.metadata.as_ref())
+            .and_then(|metadata| metadata.start_time);
+        Self {
+            test_end: buck2_data::TestRunEnd {
+                suite: reused.suite.clone(),
+                command_report: reused.command_report.clone(),
+                ..Default::default()
+            },
+            start_time,
+            end_time: timestamp_after(start_time.as_ref(), duration.as_ref()),
+            duration,
+            cached_locally: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1573,24 +1621,7 @@ impl BazelEventConverter {
                 {
                     self.push_configured_event(configured_event_from_test_suite(suite), events);
                 }
-                let expected_cases = test_end
-                    .suite
-                    .as_ref()
-                    .map_or(1, |suite| suite.test_names.len().max(1));
-                match test_run_key(test_end) {
-                    Some(key) if self.test_cases.get(&key).map_or(0, Vec::len) < expected_cases => {
-                        self.held_test_ends.insert(
-                            key,
-                            HeldTestEnd {
-                                event: event.clone(),
-                                span_end: span_end.clone(),
-                                test_end: (**test_end).clone(),
-                                expected_cases,
-                            },
-                        );
-                    }
-                    _ => self.push_test_events(event, span_end, test_end, events),
-                }
+                self.test_run_ended(TestRunAttempt::ran(event, span_end, test_end), events);
             }
             Some(buck2_data::span_end_event::Data::Materialization(materialization)) => {
                 if let Some(fetch) = fetch_event_from_materialization(materialization) {
@@ -1734,6 +1765,13 @@ impl BazelEventConverter {
                     events.push(self.progress_event(sequence_hint, None, Some(message)));
                 }
                 self.push_held_test_events_once_complete(result, events);
+            }
+            Some(buck2_data::instant_event::Data::TestRunReused(reused)) => {
+                if let Some(suite) = reused.suite.as_ref() {
+                    self.remember_test_tags(suite.target_label.as_ref(), &suite.labels);
+                    self.push_configured_event(configured_event_from_test_suite(suite), events);
+                }
+                self.test_run_ended(TestRunAttempt::reused(reused), events);
             }
             Some(buck2_data::instant_event::Data::EndOfTestResults(end)) => {
                 self.test_executor_exit_code = Some(end.exit_code);
@@ -2520,17 +2558,32 @@ impl BazelEventConverter {
             .collect()
     }
 
-    fn push_test_events(
-        &mut self,
-        event: &buck2_data::BuckEvent,
-        span_end: &buck2_data::SpanEndEvent,
-        test_end: &buck2_data::TestRunEnd,
-        events: &mut Vec<bep::BuildEvent>,
-    ) {
-        if let Some(result) = self.test_result_event_from_test_end(event, span_end, test_end) {
+    /// Reports the run once its cases are in, holding it until then.
+    fn test_run_ended(&mut self, attempt: TestRunAttempt, events: &mut Vec<bep::BuildEvent>) {
+        let expected_cases = attempt
+            .test_end
+            .suite
+            .as_ref()
+            .map_or(1, |suite| suite.test_names.len().max(1));
+        match test_run_key(&attempt.test_end) {
+            Some(key) if self.test_cases.get(&key).map_or(0, Vec::len) < expected_cases => {
+                self.held_test_ends.insert(
+                    key,
+                    HeldTestEnd {
+                        attempt,
+                        expected_cases,
+                    },
+                );
+            }
+            _ => self.push_test_events(&attempt, events),
+        }
+    }
+
+    fn push_test_events(&mut self, attempt: &TestRunAttempt, events: &mut Vec<bep::BuildEvent>) {
+        if let Some(result) = self.test_result_event_from_test_end(attempt) {
             events.push(result);
         }
-        if let Some(summary) = self.test_summary_event(event, span_end, test_end) {
+        if let Some(summary) = self.test_summary_event(attempt) {
             events.push(summary);
         }
     }
@@ -2547,7 +2600,7 @@ impl BazelEventConverter {
             self.test_cases.get(&key).map_or(0, Vec::len) >= held.expected_cases
         });
         if complete && let Some(held) = self.held_test_ends.remove(&key) {
-            self.push_test_events(&held.event, &held.span_end, &held.test_end, events);
+            self.push_test_events(&held.attempt, events);
         }
     }
 
@@ -2555,7 +2608,7 @@ impl BazelEventConverter {
     /// finishes: a run that never reports a case still gets its TestResult and TestSummary.
     fn push_all_held_test_events(&mut self, events: &mut Vec<bep::BuildEvent>) {
         for (_, held) in std::mem::take(&mut self.held_test_ends) {
-            self.push_test_events(&held.event, &held.span_end, &held.test_end, events);
+            self.push_test_events(&held.attempt, events);
         }
     }
 
@@ -2676,10 +2729,9 @@ impl BazelEventConverter {
 
     fn test_result_event_from_test_end(
         &mut self,
-        event: &buck2_data::BuckEvent,
-        span_end: &buck2_data::SpanEndEvent,
-        test_end: &buck2_data::TestRunEnd,
+        attempt: &TestRunAttempt,
     ) -> Option<bep::BuildEvent> {
+        let test_end = &attempt.test_end;
         let suite = test_end.suite.as_ref()?;
         let target = suite.target_label.as_ref()?;
         let label = label_for_configured_target(target)?;
@@ -2690,9 +2742,8 @@ impl BazelEventConverter {
         };
         let cases = self.test_cases.get(&key).cloned().unwrap_or_default();
         let status = aggregate_test_status(test_end.command_report.as_ref(), &cases);
-        let end_time = event.timestamp;
-        let start_time = start_time_from_span_end(span_end, end_time.as_ref());
-        let duration = test_duration(test_end.command_report.as_ref()).or(span_end.duration);
+        let start_time = attempt.start_time;
+        let duration = attempt.duration;
         let outputs = test_action_outputs(&cases, test_end.command_report.as_ref(), status);
         self.remember_test_children(&key);
         self.remember_test_tags(Some(target), &suite.labels);
@@ -2706,7 +2757,7 @@ impl BazelEventConverter {
             children: Vec::new(),
             payload: Some(build_event::Payload::TestResult(bep::TestResult {
                 status,
-                cached_locally: false,
+                cached_locally: attempt.cached_locally,
                 test_attempt_start_millis_epoch: timestamp_millis(start_time.as_ref()),
                 test_attempt_duration_millis: optional_duration_millis(duration.as_ref())
                     .unwrap_or_default(),
@@ -2721,12 +2772,8 @@ impl BazelEventConverter {
         })
     }
 
-    fn test_summary_event(
-        &mut self,
-        event: &buck2_data::BuckEvent,
-        span_end: &buck2_data::SpanEndEvent,
-        test_end: &buck2_data::TestRunEnd,
-    ) -> Option<bep::BuildEvent> {
+    fn test_summary_event(&mut self, attempt: &TestRunAttempt) -> Option<bep::BuildEvent> {
+        let test_end = &attempt.test_end;
         let suite = test_end.suite.as_ref()?;
         let target = suite.target_label.as_ref()?;
         let label = label_for_configured_target(target)?;
@@ -2737,9 +2784,9 @@ impl BazelEventConverter {
         };
         let cases = self.test_cases.remove(&key).unwrap_or_default();
         let status = aggregate_test_status(test_end.command_report.as_ref(), &cases);
-        let end_time = event.timestamp;
-        let start_time = start_time_from_span_end(span_end, end_time.as_ref());
-        let duration = test_duration(test_end.command_report.as_ref()).or(span_end.duration);
+        let start_time = attempt.start_time;
+        let end_time = attempt.end_time;
+        let duration = attempt.duration;
         Some(bep::BuildEvent {
             id: Some(test_summary_id(label, configuration)),
             children: Vec::new(),
@@ -2751,7 +2798,10 @@ impl BazelEventConverter {
                 shard_count: 1,
                 passed: test_summary_files(status, &cases, test_end.command_report.as_ref(), true),
                 failed: test_summary_files(status, &cases, test_end.command_report.as_ref(), false),
-                total_num_cached: i32::from(test_cached_remotely(test_end.command_report.as_ref())),
+                total_num_cached: i32::from(
+                    attempt.cached_locally
+                        || test_cached_remotely(test_end.command_report.as_ref()),
+                ),
                 first_start_time_millis: timestamp_millis(start_time.as_ref()),
                 last_stop_time_millis: timestamp_millis(end_time.as_ref()),
                 total_run_duration_millis: optional_duration_millis(duration.as_ref())
@@ -7155,6 +7205,22 @@ fn action_outputs_from_local_action_cache(action: &buck2_data::ActionExecutionEn
         buck2_data::ActionExecutionKind::try_from(action.execution_kind),
         Ok(buck2_data::ActionExecutionKind::LocalActionCache)
     )
+}
+
+fn timestamp_after(
+    start: Option<&Timestamp>,
+    duration: Option<&prost_types::Duration>,
+) -> Option<Timestamp> {
+    let start = start?;
+    let duration = duration?;
+    let nanos = i128::from(start.seconds) * 1_000_000_000
+        + i128::from(start.nanos)
+        + i128::from(duration.seconds) * 1_000_000_000
+        + i128::from(duration.nanos);
+    Some(Timestamp {
+        seconds: i64::try_from(nanos.div_euclid(1_000_000_000)).ok()?,
+        nanos: nanos.rem_euclid(1_000_000_000) as i32,
+    })
 }
 
 fn start_time_from_span_end(
@@ -12870,6 +12936,176 @@ mod tests {
         let at_end_of_results = converter.convert(3, &end_of_test_results_event());
         assert_eq!(count_test_events(&at_end_of_results), (0, 0), "sent twice");
         assert!(converter.held_test_ends.is_empty());
+    }
+
+    fn report_with_output(exit_code: i32, stdout: &str) -> buck2_data::CommandExecution {
+        let status = if exit_code == 0 {
+            buck2_data::command_execution::Status::Success(
+                buck2_data::command_execution::Success {},
+            )
+        } else {
+            buck2_data::command_execution::Status::Failure(
+                buck2_data::command_execution::Failure::default(),
+            )
+        };
+        buck2_data::CommandExecution {
+            details: Some(buck2_data::CommandExecutionDetails {
+                signed_exit_code: Some(exit_code),
+                cmd_stdout: stdout.to_owned(),
+                metadata: Some(buck2_data::CommandExecutionMetadata {
+                    start_time: Some(Timestamp {
+                        seconds: 1_000,
+                        nanos: 0,
+                    }),
+                    wall_time: Some(prost_types::Duration {
+                        seconds: 2,
+                        nanos: 0,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            status: Some(status),
+            ..Default::default()
+        }
+    }
+
+    fn suite_for(target: &buck2_data::ConfiguredTargetLabel) -> buck2_data::TestSuite {
+        buck2_data::TestSuite {
+            suite_name: "suite".to_owned(),
+            test_names: Vec::new(),
+            target_label: Some(target.clone()),
+            labels: Vec::new(),
+        }
+    }
+
+    /// The result the built-in runner reports for a whole run: no details of its own, and the
+    /// run's span id, whose output is the result's.
+    fn whole_run_result_event(
+        target: &buck2_data::ConfiguredTargetLabel,
+        status: buck2_data::TestStatus,
+        run_span_id: u64,
+    ) -> buck2_data::BuckEvent {
+        trace_event(buck2_data::buck_event::Data::Instant(
+            buck2_data::InstantEvent {
+                data: Some(buck2_data::instant_event::Data::TestResult(
+                    buck2_data::TestResult {
+                        name: "suite".to_owned(),
+                        status: status as i32,
+                        target_label: Some(target.clone()),
+                        output_run_span_id: Some(run_span_id),
+                        ..Default::default()
+                    },
+                )),
+            },
+        ))
+    }
+
+    fn summary_log(events: &[bep::BuildEvent], passed: bool) -> String {
+        let summary = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::TestSummary(summary)) => Some(summary),
+                _ => None,
+            })
+            .expect("TestSummary");
+        let files = if passed {
+            &summary.passed
+        } else {
+            &summary.failed
+        };
+        let log = files
+            .iter()
+            .find(|file| file.name == "test.log")
+            .expect("test.log");
+        let Some(bep::file::File::Contents(contents)) = log.file.as_ref() else {
+            panic!("expected an inline test log, got {:?}", log.file);
+        };
+        String::from_utf8(contents.clone()).expect("utf8")
+    }
+
+    #[test]
+    fn a_whole_run_result_puts_the_run_output_in_the_log_once() {
+        let mut converter = BazelEventConverter::default();
+        let target = configured_target();
+        let mut run_end = test_run_end_event(&target, 1);
+        if let Some(buck2_data::buck_event::Data::SpanEnd(end)) = run_end.data.as_mut()
+            && let Some(buck2_data::span_end_event::Data::TestRun(run)) = end.data.as_mut()
+        {
+            run.command_report = Some(report_with_output(1, "assertion failed"));
+        }
+        run_end.span_id = 7;
+        converter.convert(1, &run_end);
+        let events = converter.convert(
+            2,
+            &whole_run_result_event(&target, buck2_data::TestStatus::Fail, 7),
+        );
+        assert_eq!(
+            summary_log(&events, false)
+                .matches("assertion failed")
+                .count(),
+            1
+        );
+    }
+
+    /// A run that an earlier command executed and this one reused: Bazel's locally cached test.
+    #[test]
+    fn a_reused_test_run_is_reported_as_cached_locally() {
+        let mut converter = BazelEventConverter::default();
+        let target = configured_target();
+        let reused = trace_event(buck2_data::buck_event::Data::Instant(
+            buck2_data::InstantEvent {
+                data: Some(buck2_data::instant_event::Data::TestRunReused(Box::new(
+                    buck2_data::TestRunReused {
+                        run_span_id: 7,
+                        suite: Some(suite_for(&target)),
+                        command_report: Some(report_with_output(0, "ok from before")),
+                    },
+                ))),
+            },
+        ));
+        let at_reuse = converter.convert(1, &reused);
+        assert_eq!(count_test_events(&at_reuse), (0, 0));
+
+        let events = converter.convert(
+            2,
+            &whole_run_result_event(&target, buck2_data::TestStatus::Pass, 7),
+        );
+        let result = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::TestResult(result)) => Some(result),
+                _ => None,
+            })
+            .expect("TestResult");
+        assert!(result.cached_locally);
+        assert_eq!(
+            result.test_attempt_start,
+            Some(Timestamp {
+                seconds: 1_000,
+                nanos: 0
+            }),
+            "the attempt starts when the earlier command ran it"
+        );
+        let summary = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref() {
+                Some(build_event::Payload::TestSummary(summary)) => Some(summary),
+                _ => None,
+            })
+            .expect("TestSummary");
+        assert_eq!(summary.total_num_cached, 1);
+        assert_eq!(
+            summary.last_stop_time,
+            Some(Timestamp {
+                seconds: 1_002,
+                nanos: 0
+            })
+        );
+        assert_eq!(
+            summary_log(&events, true).matches("ok from before").count(),
+            1
+        );
         assert!(
             converter.test_cases.is_empty(),
             "a case was kept after its summary"
