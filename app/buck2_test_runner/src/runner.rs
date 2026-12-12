@@ -196,7 +196,8 @@ fn build_env(
 ) -> TestEnvironment {
     let mut env = build_test_env(spec_env);
 
-    // The runner owns the results file: a test's own setting would only hide its results.
+    // Overrides any `TEST_RESULTS_OUTPUT_FILE` in the target's own `env`: results are only read
+    // from the output declared here.
     env.insert(
         test_results_output::ENV_VAR.to_owned(),
         ArgValue {

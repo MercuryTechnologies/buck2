@@ -7453,9 +7453,8 @@ fn test_xml_contents(cases: &[TestCaseState], status: i32) -> String {
     xml
 }
 
-/// When the earliest case started, as JUnit's `testsuite` `timestamp` wants it: an ISO 8601
-/// date and time to the second, without a time zone. It is UTC. JUnit has no timestamp for a
-/// single `testcase`.
+/// Timestamp for the whole suite (the start of its earliest case) in ISO 8601 format, second
+/// precision, in UTC. JUnit doesn't do per-testcase timestamps.
 fn junit_suite_timestamp(cases: &[TestCaseState]) -> Option<String> {
     let earliest = cases
         .iter()

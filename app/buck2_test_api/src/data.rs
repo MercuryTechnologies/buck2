@@ -131,8 +131,9 @@ pub struct TestResult {
     /// on. For a remote run that is not buck2's clock, so it is only as comparable with buck2's
     /// own timestamps as the two machines' clocks agree.
     pub start_time: Option<SystemTime>,
-    /// Set when this result is the verdict on a whole run of the test rather than on one of its
-    /// cases, so the run's output is this result's output.
+    /// The execution whose stdout and stderr are this result's output; buck2 shows that output
+    /// with the result. Set on a result for a whole test process, None on a result for a single
+    /// test case.
     pub output_run: Option<TestRunId>,
 }
 

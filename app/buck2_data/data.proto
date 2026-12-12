@@ -1985,11 +1985,12 @@ message TestResult {
   // Wall-clock (realtime, not monotonic) time the test started, read on the
   // machine that ran it. For a remote run that clock can differ from buck2's.
   optional google.protobuf.Timestamp start_time = 11;
-  // Set when this result is the verdict on a whole run of the test rather than
-  // on one of its cases, so the run's output is this result's output. The run
-  // is the TestRun span with this span id: in this command's event log, or, if
-  // this command reused the run, in an earlier one's, with a TestRunReused here
-  // standing in for it.
+  // The TestRun span of the test process whose stdout and stderr (in the span's
+  // TestRunEnd.command_report) are this result's output. Set on a result for a
+  // whole test process; unset on a result for a single test case. If this
+  // command reused the execution from an earlier command, the span is in that
+  // command's event log, and a TestRunReused event here carries the same
+  // report.
   optional uint64 output_run_span_id = 12;
 }
 

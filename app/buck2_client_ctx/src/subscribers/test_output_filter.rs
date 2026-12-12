@@ -8,13 +8,20 @@
  * above-listed licenses.
  */
 
-//! How the console shows test results: which ones `buck2 test --test-output` asks for, and the
-//! output of the run each one judged.
+//! Filters test results to the console for `buck2 test --test-output`.
 //!
-//! The daemon reports every test result as an event, and the event log and the other subscribers
-//! record all of them; only the console is filtered. A result that judged a whole run of a test
-//! does not carry the run's output, which is on the run's `TestRun` span (or the
-//! `TestRunReused` that stands in for it), so the console puts the two together here.
+//! The daemon sends events for all test results, including ones the user isn't interested in,
+//! and we want those to land in the event log regardless. We wrap the console subscriber to
+//! retain only the ones the user requested.
+//!
+//! A test process's stdout and stderr are not in its `TestResult` events. They are recorded
+//! once, in the end event of the `TestRun` span covering the process's execution. A result for
+//! the whole process (rather than for one test case in it) names that span in
+//! `output_run_span_id`, and we append the process's output to the result's `details` so the
+//! console prints it with the result.
+//!
+//! A command that reuses a test execution from an earlier command has no `TestRun` span for
+//! it; the daemon sends a `TestRunReused` event with the same output instead.
 
 use std::collections::HashMap;
 use std::sync::Arc;

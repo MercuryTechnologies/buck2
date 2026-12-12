@@ -1410,9 +1410,14 @@ struct ExecuteData {
     pub run: Option<TestRunRecord>,
 }
 
-/// Where a run of a test is recorded. DICE can hand an execution to a later command, whose
-/// event log does not have the run's span; that command records the run with a
-/// `TestRunReused`.
+/// The `TestRun` span of a test execution, and the command whose event log has it.
+///
+/// DICE caches a passing execution (`TestExecutionKey`), so a later command can get this value
+/// back without executing anything and so without a `TestRun` span of its own. That command
+/// finds a `trace_id` other than its own here and emits a `TestRunReused` in the span's place.
+///
+/// A remote cache hit is not such a reuse: the cache lookup happens inside this command's
+/// `TestRun` span, whose report says the result came from the cache.
 #[derive(Allocative, Clone)]
 struct TestRunRecord {
     /// The run's `TestRun` span.
