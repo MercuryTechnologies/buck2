@@ -110,6 +110,7 @@ use buck2_execute::execute::claim::MutexClaimManager;
 use buck2_execute::execute::command_executor::CommandExecutor;
 use buck2_execute::execute::environment_inheritance::ClientCodingAgentMetadata;
 use buck2_execute::execute::environment_inheritance::EnvironmentInheritance;
+use buck2_execute::execute::kind::CommandDetail;
 use buck2_execute::execute::kind::CommandExecutionKind;
 use buck2_execute::execute::manager::CommandExecutionManager;
 use buck2_execute::execute::prepared::NoOpCommandOptionalExecutor;
@@ -129,6 +130,9 @@ use buck2_execute::execute::result::CommandExecutionMetadata;
 use buck2_execute::execute::result::CommandExecutionReport;
 use buck2_execute::execute::result::CommandExecutionResult;
 use buck2_execute::execute::result::CommandExecutionStatus;
+use buck2_execute::execute::result::IncludeCommandDetail;
+use buck2_execute::execute::result::IncludeStderr;
+use buck2_execute::execute::result::IncludeStdout;
 use buck2_execute::execute::target::CommandExecutionTarget;
 use buck2_execute::execute::target::request_metadata_target_id;
 use buck2_execute::materialize::materializer::HasMaterializer;
@@ -654,7 +658,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             start_time: timing.start_time,
             execution_time: timing.execution_time,
             execution_details: ExecutionDetails {
-                execution_kind: execution_kind.map(|k| k.to_proto(false)),
+                execution_kind: execution_kind.map(|k| k.to_proto(CommandDetail::Full)),
             },
             max_memory_used_bytes: timing.execution_stats.and_then(|s| s.memory_peak),
             command_execution,
@@ -973,11 +977,26 @@ async fn prepare_and_execute_dice<'d>(
 async fn test_discovery_command_report(
     report: &CommandExecutionReport,
 ) -> buck2_data::CommandExecution {
-    report.to_command_execution_proto(true, true, false).await
+    report
+        .to_command_execution_proto(
+            IncludeStdout::UnlessSucceeded,
+            IncludeStderr::Never,
+            IncludeCommandDetail::Always,
+        )
+        .await
 }
 
+// TODO(jadel): upstream (#1699) reports a test run with `IncludeStdout::UnlessSucceeded` and
+// `IncludeStderr::Never`, as it does test discovery. This keeps everything instead, as this
+// branch did before #1699. Decide which a test run should keep.
 async fn test_run_command_report(report: &CommandExecutionReport) -> buck2_data::CommandExecution {
-    report.to_command_execution_proto(false, false, false).await
+    report
+        .to_command_execution_proto(
+            IncludeStdout::Always,
+            IncludeStderr::Always,
+            IncludeCommandDetail::Always,
+        )
+        .await
 }
 
 fn test_timeout_proto(timeout: Option<Duration>) -> Option<prost_types::Duration> {
@@ -1599,7 +1618,11 @@ impl BuckTestOrchestrator<'_> {
         let command_execution = Some(
             command_exec_result
                 .report
-                .to_command_execution_proto(false, false, false)
+                .to_command_execution_proto(
+                    IncludeStdout::Always,
+                    IncludeStderr::Always,
+                    IncludeCommandDetail::Always,
+                )
                 .await,
         );
 
