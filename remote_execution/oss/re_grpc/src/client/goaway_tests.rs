@@ -482,7 +482,9 @@ async fn execute(
             })
         }
     };
-    let events: Vec<_> = execution_progress_stream(open, 0).collect().await;
+    let events: Vec<_> = execution_progress_stream("test-action".to_owned(), open, 0)
+        .collect()
+        .await;
     events.into_iter().last().context("No execution events")?
 }
 
