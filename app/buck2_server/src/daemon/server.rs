@@ -1068,6 +1068,7 @@ impl BuckdServer {
                 client_ctx,
                 &data.tenant_paths_for_client_context(client_ctx)?,
                 &data.daemon_buck_settings().event_forwarding,
+                data.bes_forwarder.as_deref(),
             )?;
             let tenant = data.tenant_for_client_context(client_ctx).await?;
             let repo = tenant.repo.dupe();

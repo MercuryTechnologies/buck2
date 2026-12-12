@@ -21,6 +21,9 @@ use buck2_client_ctx::daemon::client::kill::kill_unidaemon_tenant;
 use buck2_client_ctx::events_ctx::EventsCtx;
 use buck2_client_ctx::exit_result::ExitResult;
 use buck2_client_ctx::startup_deadline::StartupDeadline;
+use buck2_wrapper_common::forwarding_lock::Released;
+use buck2_wrapper_common::forwarding_lock::forwarding_lock_path;
+use buck2_wrapper_common::forwarding_lock::wait_until_released;
 
 /// Kill the buck daemon.
 ///
@@ -36,6 +39,13 @@ use buck2_client_ctx::startup_deadline::StartupDeadline;
 pub struct KillCommand {
     #[clap(flatten)]
     pub(crate) event_log_opts: CommonEventLogOptions,
+
+    /// After the daemon stops, wait up to this long (e.g. `600s`) for the event forwarding helpers
+    /// it started, such as the Build Event Service forwarder, to finish sending its commands'
+    /// events. The default covers the 300 seconds a daemon lets a helper run after its input
+    /// closes.
+    #[clap(long, value_name = "DURATION", default_value = "300s")]
+    bes_drain_timeout: humantime::Duration,
 }
 
 impl BuckSubcommand for KillCommand {
@@ -48,15 +58,31 @@ impl BuckSubcommand for KillCommand {
         _events_ctx: &mut EventsCtx,
     ) -> ExitResult {
         let paths = ctx.paths()?;
+        let forwarding_lock = forwarding_lock_path(paths.log_dir().as_path());
+        let killed = self.kill(paths).await;
+        wait_for_forwarding_helpers(&forwarding_lock, self.bes_drain_timeout.into()).await;
+        killed.into()
+    }
+
+    fn event_log_opts(&self) -> &CommonEventLogOptions {
+        &self.event_log_opts
+    }
+}
+
+impl KillCommand {
+    /// Releases the daemon's lifecycle lock before returning, so other commands need not wait for
+    /// the helpers too.
+    async fn kill(
+        &self,
+        paths: &buck2_common::invocation_paths::InvocationPaths,
+    ) -> buck2_error::Result<()> {
         if paths.routing()?.is_shared() {
             let lifecycle = BuckdLifecycleLock::lock_with_timeout(
                 paths.tenant_paths().unshared_daemon_dir()?,
                 StartupDeadline::duration_from_now(Duration::from_secs(10))?,
             )
             .await?;
-            return kill_unidaemon_tenant(&lifecycle, TenantShutdownCommand::Kill, None)
-                .await
-                .into();
+            return kill_unidaemon_tenant(&lifecycle, TenantShutdownCommand::Kill, None).await;
         }
         let lifecycle_lock = BuckdLifecycleLock::lock_with_timeout(
             paths.daemon_dir()?,
@@ -64,12 +90,25 @@ impl BuckSubcommand for KillCommand {
         )
         .await?;
 
-        kill_command_impl(&lifecycle_lock, "`buck kill` was invoked", false)
-            .await
-            .into()
+        kill_command_impl(&lifecycle_lock, "`buck kill` was invoked", false).await
     }
+}
 
-    fn event_log_opts(&self) -> &CommonEventLogOptions {
-        &self.event_log_opts
+async fn wait_for_forwarding_helpers(lock: &std::path::Path, timeout: Duration) {
+    match wait_until_released(lock, timeout).await {
+        Ok(Released::Yes) => {}
+        Ok(Released::TimedOut) => {
+            let _ignored = buck2_client_ctx::eprintln!(
+                "Event forwarding helpers still ran {} after the daemon stopped; their events may be incomplete",
+                humantime::format_duration(timeout)
+            );
+        }
+        Err(error) => {
+            let _ignored = buck2_client_ctx::eprintln!(
+                "Cannot wait for event forwarding helpers on `{}`: {}",
+                lock.display(),
+                error
+            );
+        }
     }
 }

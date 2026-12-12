@@ -22,7 +22,7 @@ No `BUCK2_BES_*` setting reaches the helper.
 - a `-c` on the command line reaches the helper's settings, and `-c bes.backend=` turns the
   stream off with one line in the helper's log;
 - a command whose client does not set `BES_FORWARD` starts no helper;
-- what the helper saved of its input is a log `buck2 log show` reads.
+- what the helper spooled of its input is a log `buck2 log show` reads.
 """
 
 import argparse
@@ -153,7 +153,7 @@ def main() -> None:
     ):
         print(f"{name}:")
         s = summary(build_id)
-        print(f"  helper: {json.dumps({k: s.get(k) for k in ('events', 'events_offered', 'result', 'drain_complete', 'unacked_events', 'elapsed_ms', 'error')})}")
+        print(f"  helper: {json.dumps({k: s.get(k) for k in ('events', 'events_offered', 'spooled_messages', 'not_spooled_messages', 'bes_events', 'bes_events_acked', 'attempts', 'result', 'drain_complete', 'unacked_events', 'elapsed_ms', 'error')})}")
         meta = {m["key"]: m["value"] for m in s.get("client_metadata", [])}
         check.expect(meta.get("bes_forward") == "1",
                      "the header carries the trigger key from `client_metadata.env_vars`")
@@ -164,9 +164,12 @@ def main() -> None:
         got = s.get("result") or ""
         check.expect(got.startswith(result), f"the helper read the result ({got})")
         check.expect(s.get("drain_complete") is True, "the server acknowledged every event")
+        check.expect(s.get("not_spooled_messages") == 0, "the spool left nothing out")
+        check.expect(s.get("spooled_messages", 0) >= s.get("events", 0) + 1,
+                     f"the spool holds every event and the result ({s.get('spooled_messages')})")
         check.expect(s.get("error") is None, f"the helper reports no error ({s.get('error')})")
         check.expect_complete_stream(server.stream(build_id), exit_ok=exit_ok)
-        saved = tee / f"{build_id}.pb.zst"
+        saved = tee / f"{build_id}.pb"
         shown = subprocess.run([check.buck2, "--isolation-dir", "besfwd", "log", "show", str(saved)],
                                cwd=HERE, capture_output=True, text=True, env=env)
         lines = [line for line in shown.stdout.splitlines() if line.strip()]

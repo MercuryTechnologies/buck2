@@ -78,27 +78,32 @@ impl EventForwarder {
 impl CommandLifecycleObserver for EventForwarder {
     fn command_started(&self, command: &StartedCommand<'_>) -> Option<Box<dyn CommandObserver>> {
         let settings = command.event_forwarding_settings;
-        if !settings.enabled() {
-            return None;
-        }
-        // For a key with several entries, the last one wins.
-        let triggered = settings.trigger_client_metadata().iter().any(|key| {
-            command
-                .client_metadata
-                .iter()
-                .rfind(|metadata| metadata.key == *key)
-                .is_some_and(|metadata| !metadata.value.trim().is_empty())
-        });
-        if !triggered {
-            return None;
-        }
-        let helper = settings.helper().filter(|helper| !helper.is_empty())?;
+        let working_dir = command.project_root.root().as_abs_path().to_owned();
+        let program = if settings.enabled() {
+            // For a key with several entries, the last one wins.
+            let triggered = settings.trigger_client_metadata().iter().any(|key| {
+                command
+                    .client_metadata
+                    .iter()
+                    .rfind(|metadata| metadata.key == *key)
+                    .is_some_and(|metadata| !metadata.value.trim().is_empty())
+            });
+            if !triggered {
+                return None;
+            }
+            let helper = settings.helper().filter(|helper| !helper.is_empty())?;
+            working_dir.join(helper)
+        } else {
+            // A project whose buckconfig names a Build Event Service has every command's events
+            // sent there, as the in-daemon sink this forwarder replaces did.
+            command.bes_forwarder?.to_owned()
+        };
         let runtime = tokio::runtime::Handle::try_current().ok()?;
         let slot = RunSlot::take(&self.0, command.trace_id)?;
-        let working_dir = command.project_root.root().as_abs_path().to_owned();
         let run = Run {
-            program: working_dir.join(helper),
+            program,
             working_dir,
+            lock: command.forwarding_lock.to_owned(),
             header: encode::header(command),
         };
         let (items_tx, items_rx) = mpsc::unbounded_channel();
@@ -144,6 +149,7 @@ impl Drop for RunSlot {
 struct Run {
     program: AbsPathBuf,
     working_dir: AbsPathBuf,
+    lock: AbsPathBuf,
     /// The event log's header, written first.
     header: Vec<u8>,
 }
@@ -290,8 +296,15 @@ fn take(
 async fn launch(shared: &Arc<Shared>, run: &Run) -> Option<Helper> {
     let launched = {
         let shared = shared.dupe();
-        let (program, working_dir) = (run.program.clone(), run.working_dir.clone());
-        tokio::task::spawn_blocking(move || shared.launcher.launch(&program, &working_dir)).await
+        let (program, working_dir, lock) = (
+            run.program.clone(),
+            run.working_dir.clone(),
+            run.lock.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            shared.launcher.launch(&program, &working_dir, Some(&lock))
+        })
+        .await
     };
     match launched {
         Ok(Ok(helper)) => Some(helper),
@@ -459,7 +472,12 @@ mod tests {
     }
 
     impl LaunchHelper for FakeLauncher {
-        fn launch(&self, program: &AbsPath, working_dir: &AbsPath) -> io::Result<Helper> {
+        fn launch(
+            &self,
+            program: &AbsPath,
+            working_dir: &AbsPath,
+            _lock: Option<&AbsPath>,
+        ) -> io::Result<Helper> {
             let launch = self.launches.lock().pop_front();
             let capacity = match launch {
                 None => ROOMY_PIPE,
@@ -703,6 +721,7 @@ mod tests {
         project_root: ProjectRoot,
         client_metadata: Vec<buck2_data::ClientMetadata>,
         settings: EventForwarding,
+        bes_forwarder: Option<AbsPathBuf>,
     }
 
     impl TestCommand {
@@ -723,6 +742,7 @@ mod tests {
                 settings: settings(
                     r#"{"enabled": true, "helper": "tools/helper", "trigger_client_metadata": ["session"]}"#,
                 ),
+                bes_forwarder: None,
             }
         }
 
@@ -734,6 +754,12 @@ mod tests {
                 project_root: &self.project_root,
                 client_metadata: &self.client_metadata,
                 event_forwarding_settings: &self.settings,
+                bes_forwarder: self.bes_forwarder.as_deref(),
+                forwarding_lock: &self
+                    .project_root
+                    .root()
+                    .as_abs_path()
+                    .join("buck-out/v2/log/event-forwarding.lock"),
                 start_time: start_time(),
             })
         }
@@ -801,6 +827,36 @@ mod tests {
         }
         tokio::task::yield_now().await;
         assert_eq!(harness.helpers_started(), 0);
+    }
+
+    /// A project whose buckconfig names a Build Event Service has its forwarder started for
+    /// every command, trigger or not, while `event_forwarding` is off; on, its settings decide.
+    #[tokio::test(start_paused = true)]
+    async fn bes_forwarder_starts_for_every_command_while_event_forwarding_is_off() {
+        let mut harness = Harness::new();
+        let forwarder = TestCommand::new()
+            .project_root
+            .root()
+            .as_abs_path()
+            .join("bin/buck2-bes-forwarder");
+        let command = TestCommand {
+            settings: settings(r#"{"enabled": false}"#),
+            client_metadata: vec![],
+            bes_forwarder: Some(forwarder.clone()),
+            ..TestCommand::new()
+        };
+        let observer = command.start(&harness);
+        assert!(observer.is_some());
+        assert_eq!(harness.helper().await.program, forwarder);
+        drop(observer);
+
+        let command = TestCommand {
+            bes_forwarder: Some(forwarder),
+            ..TestCommand::new()
+        };
+        let observer = command.start(&harness);
+        assert!(observer.is_some());
+        assert_eq!(harness.helper().await.program, command.helper_path());
     }
 
     #[tokio::test(start_paused = true)]
