@@ -29,5 +29,6 @@ pub(crate) mod simpleconsole;
 pub mod stdout_stderr_forwarder;
 pub mod subscriber;
 pub mod superconsole;
+pub mod test_output_filter;
 pub(crate) mod system_warning;
 pub(crate) mod test_id_writer;
