@@ -240,6 +240,7 @@ tonic = { version = "0.14.9", features = ["codegen", "gzip", "tls-native-roots",
 tonic-build = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-prost-build = "0.14.9"
+tonic-types = "0.14.9"
 tower = { version = "0.5.3", features = ["util"] }
 tower-layer = "0.3.3"
 tower-lsp-server = "0.22.1"
