@@ -55,6 +55,7 @@ use crate::data::ArgValue;
 use crate::data::CasDigest;
 use crate::data::ConfiguredTargetHandle;
 use crate::data::DeclaredOutput;
+use crate::data::EventLogOutput;
 use crate::data::ExecuteRequest2;
 use crate::data::ExecuteResponse;
 use crate::data::ExecutorConfigOverride;
@@ -149,6 +150,7 @@ impl TestOrchestratorClient {
         executor_override: Option<ExecutorConfigOverride>,
         required_local_resources: RequiredLocalResources,
         disable_test_execution_caching: bool,
+        event_log_output: EventLogOutput,
         local_priority: Option<u64>,
     ) -> buck2_error::Result<ExecuteResponse> {
         let test_executable = TestExecutable {
@@ -166,6 +168,7 @@ impl TestOrchestratorClient {
             executor_override,
             required_local_resources,
             disable_test_execution_caching,
+            event_log_output,
             local_priority,
         };
 
@@ -357,6 +360,7 @@ impl TestOrchestrator for TestOrchestratorClient {
         executor_override: Option<ExecutorConfigOverride>,
         required_local_resources: RequiredLocalResources,
         disable_test_execution_caching: bool,
+        event_log_output: EventLogOutput,
         local_priority: Option<u64>,
     ) -> buck2_error::Result<ExecuteResponse> {
         // Calls the inherent method (inherent methods take priority over trait methods).
@@ -371,6 +375,7 @@ impl TestOrchestrator for TestOrchestratorClient {
             executor_override,
             required_local_resources,
             disable_test_execution_caching,
+            event_log_output,
             local_priority,
         )
         .await
@@ -457,6 +462,7 @@ where
                 executor_override,
                 required_local_resources,
                 disable_test_execution_caching,
+                event_log_output,
                 local_priority,
             } = request
                 .into_inner()
@@ -484,6 +490,7 @@ where
                     executor_override,
                     required_local_resources,
                     disable_test_execution_caching,
+                    event_log_output,
                     local_priority,
                 )
                 .await

@@ -408,7 +408,23 @@ pub struct ExecuteRequest2 {
     pub executor_override: Option<ExecutorConfigOverride>,
     pub required_local_resources: RequiredLocalResources,
     pub disable_test_execution_caching: bool,
+    pub event_log_output: EventLogOutput,
     pub local_priority: Option<u64>,
+}
+
+/// How much of a test run's stdout and stderr buck2 records on the run's `TestRun` span.
+/// Listings ignore this.
+#[derive(
+    Debug, Default, Clone, Copy, Dupe, PartialEq, Eq, Hash, Allocative, Pagable
+)]
+pub enum EventLogOutput {
+    /// Record stdout only, and only when the command fails. For runners that manage test
+    /// output themselves, like TPX.
+    #[default]
+    Reduced,
+    /// Record all of stdout and stderr. For runners that rely on buck2 to keep test output,
+    /// like the built-in ones.
+    Full,
 }
 
 #[derive(Debug, Clone)]

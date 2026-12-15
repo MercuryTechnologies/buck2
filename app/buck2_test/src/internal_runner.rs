@@ -22,6 +22,7 @@ use buck2_error::BuckErrorContext;
 use buck2_hash::BuckFixedSortedMap;
 use buck2_test_api::data::ArgValue;
 use buck2_test_api::data::ArgValueContent;
+use buck2_test_api::data::EventLogOutput;
 use buck2_test_api::data::ExecuteResponse;
 use buck2_test_api::data::ExecutionStatus;
 use buck2_test_api::data::ExecutionStream;
@@ -89,6 +90,7 @@ pub async fn run_internal_test(
             None,
             required_local_resources.clone(),
             false,
+            EventLogOutput::Reduced,
             None,
         )
         .await
@@ -171,6 +173,8 @@ pub async fn run_internal_test(
                     None,
                     required_local_resources.clone(),
                     false,
+                    // The internal runner relies on buck2 to keep test output.
+                    EventLogOutput::Full,
                     None,
                 )
                 .await;

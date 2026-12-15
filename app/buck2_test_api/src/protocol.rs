@@ -24,6 +24,7 @@ use crate::data::ArgValue;
 use crate::data::CasDigest;
 use crate::data::ConfiguredTargetHandle;
 use crate::data::DeclaredOutput;
+use crate::data::EventLogOutput;
 use crate::data::ExecuteResponse;
 use crate::data::ExecutorConfigOverride;
 use crate::data::ExternalRunnerSpec;
@@ -74,6 +75,8 @@ pub trait TestOrchestrator: Send + Sync {
         // When true, disables test execution cache lookups even if the test rule
         // supports it.
         disable_test_execution_caching: bool,
+        // How much of a test run's output the event log records.
+        event_log_output: EventLogOutput,
         // When the command waits for local permits, it goes behind waiting commands with a
         // smaller value (ties keep arrival order). `None` bypasses the priority gate, so
         // commands without a priority (including local build/link actions, cacheable listings,

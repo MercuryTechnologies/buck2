@@ -38,6 +38,7 @@ use crate::data::ConfiguredTarget;
 use crate::data::ConfiguredTargetHandle;
 use crate::data::DeclaredOutput;
 use crate::data::EnvHandle;
+use crate::data::EventLogOutput;
 use crate::data::ExecuteRequest2;
 use crate::data::ExecutionResult2;
 use crate::data::ExecutionStatus;
@@ -748,6 +749,7 @@ impl TryFrom<buck2_test_proto::ExecuteRequest2> for ExecuteRequest2 {
             executor_override,
             required_local_resources,
             disable_test_execution_caching,
+            keep_output_in_event_log,
             local_priority,
         } = s;
 
@@ -781,6 +783,11 @@ impl TryFrom<buck2_test_proto::ExecuteRequest2> for ExecuteRequest2 {
             executor_override,
             required_local_resources,
             disable_test_execution_caching,
+            event_log_output: if keep_output_in_event_log {
+                EventLogOutput::Full
+            } else {
+                EventLogOutput::Reduced
+            },
             local_priority,
         })
     }
@@ -811,6 +818,10 @@ impl TryInto<buck2_test_proto::ExecuteRequest2> for ExecuteRequest2 {
                 .map(|r| r.into())
                 .collect::<Vec<_>>(),
             disable_test_execution_caching: self.disable_test_execution_caching,
+            keep_output_in_event_log: match self.event_log_output {
+                EventLogOutput::Full => true,
+                EventLogOutput::Reduced => false,
+            },
             local_priority: self.local_priority,
         })
     }
@@ -1399,6 +1410,7 @@ mod tests {
             }),
             required_local_resources: RequiredLocalResources { resources: vec![] },
             disable_test_execution_caching: true,
+            event_log_output: EventLogOutput::Full,
             local_priority: Some(7),
         };
         assert_roundtrips::<buck2_test_proto::ExecuteRequest2, ExecuteRequest2>(&request);

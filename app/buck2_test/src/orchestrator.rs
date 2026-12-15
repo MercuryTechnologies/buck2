@@ -164,6 +164,7 @@ use buck2_test_api::data::ArgValueContent;
 use buck2_test_api::data::CasDigest;
 use buck2_test_api::data::ConfiguredTargetHandle;
 use buck2_test_api::data::DeclaredOutput;
+use buck2_test_api::data::EventLogOutput;
 use buck2_test_api::data::ExecuteResponse;
 use buck2_test_api::data::ExecutionDetails;
 use buck2_test_api::data::ExecutionResult2;
@@ -526,6 +527,7 @@ impl<'a> BuckTestOrchestrator<'a> {
         executor_override: Option<ExecutorConfigOverride>,
         required_local_resources: RequiredLocalResources,
         disable_test_execution_caching: bool,
+        event_log_output: EventLogOutput,
         local_priority: Option<u64>,
     ) -> Result<ExecutionResult2, ExecuteError> {
         Self::require_alive(self.liveliness_observer.dupe()).await?;
@@ -567,6 +569,7 @@ impl<'a> BuckTestOrchestrator<'a> {
                 timeout,
                 host_sharing_requirements: host_sharing_requirements.into(),
                 disable_test_execution_caching,
+                event_log_output,
             },
             local_priority,
             self.liveliness_observer.dupe(),
@@ -678,6 +681,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             timeout,
             host_sharing_requirements,
             disable_test_execution_caching,
+            event_log_output,
         } = key;
         // The test executor decides when to ask buck2 to run a test, so the time from the test's
         // dependencies finishing until now is the executor's scheduling.
@@ -801,6 +805,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             liveliness_observer.dupe(),
             test_executor.re_cache_enabled(),
             effective_test_execution_caching,
+            event_log_output,
             waiting_data,
         )
         .boxed()
@@ -860,6 +865,7 @@ struct TestExecutionKey {
     timeout: Duration,
     host_sharing_requirements: Arc<HostSharingRequirements>,
     disable_test_execution_caching: bool,
+    event_log_output: EventLogOutput,
 }
 
 #[async_trait]
@@ -979,16 +985,16 @@ async fn test_discovery_command_report(
         .await
 }
 
-// TODO(jadel): upstream (#1699) reports a test run with `IncludeStdout::UnlessSucceeded` and
-// `IncludeStderr::Never`, as it does test discovery. This keeps everything instead, as this
-// branch did before #1699. Decide which a test run should keep.
-async fn test_run_command_report(report: &CommandExecutionReport) -> buck2_data::CommandExecution {
+async fn test_run_command_report(
+    report: &CommandExecutionReport,
+    output: EventLogOutput,
+) -> buck2_data::CommandExecution {
+    let (stdout, stderr) = match output {
+        EventLogOutput::Reduced => (IncludeStdout::UnlessSucceeded, IncludeStderr::Never),
+        EventLogOutput::Full => (IncludeStdout::Always, IncludeStderr::Always),
+    };
     report
-        .to_command_execution_proto(
-            IncludeStdout::Always,
-            IncludeStderr::Always,
-            IncludeCommandDetail::Always,
-        )
+        .to_command_execution_proto(stdout, stderr, IncludeCommandDetail::Always)
         .await
 }
 
@@ -1015,11 +1021,12 @@ impl Display for TestExecutionKey {
         fmt_container(f, "pre_create_dirs = [", "], ", self.pre_create_dirs.iter())?;
         write!(
             f,
-            "stage = {}, options = {}, timeout = {}, host_sharing_requirements = {}",
+            "stage = {}, options = {}, timeout = {}, host_sharing_requirements = {}, event_log_output = {:?}",
             self.stage,
             self.options,
             self.timeout.as_millis(),
             self.host_sharing_requirements,
+            self.event_log_output,
         )
     }
 }
@@ -1068,6 +1075,7 @@ impl TestOrchestrator for BuckTestOrchestrator<'_> {
         executor_override: Option<ExecutorConfigOverride>,
         required_local_resources: RequiredLocalResources,
         disable_test_execution_caching: bool,
+        event_log_output: EventLogOutput,
         local_priority: Option<u64>,
     ) -> buck2_error::Result<ExecuteResponse> {
         let res = BuckTestOrchestrator::execute2(
@@ -1082,6 +1090,7 @@ impl TestOrchestrator for BuckTestOrchestrator<'_> {
             executor_override,
             required_local_resources,
             disable_test_execution_caching,
+            event_log_output,
             local_priority,
         )
         .await;
@@ -1422,6 +1431,7 @@ impl BuckTestOrchestrator<'_> {
         liveliness_observer: Arc<dyn LivelinessObserver>,
         re_cache_enabled: bool,
         _supports_test_execution_caching: bool,
+        event_log_output: EventLogOutput,
         waiting_data: WaitingData,
     ) -> Result<ExecuteData, ExecuteError> {
         let events = dice.per_transaction_data().get_dispatcher().dupe();
@@ -1555,7 +1565,9 @@ impl BuckTestOrchestrator<'_> {
                         };
                         let end = TestRunEnd {
                             suite: test_suite,
-                            command_report: Some(test_run_command_report(&result.report).await),
+                            command_report: Some(
+                                test_run_command_report(&result.report, event_log_output).await,
+                            ),
                             command_host_sharing_requirements: host_sharing_requirements_to_grpc(
                                 prepared_command.request.host_sharing_requirements().clone(),
                             )
@@ -3160,14 +3172,23 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_run_command_report_preserves_streams() {
-        let report = make_test_command_report();
-        let proto = test_run_command_report(&report).await;
-        let details = proto.details.as_ref().expect("command details");
+    /// The streams the event log has for a successful run.
+    async fn recorded_streams(output: EventLogOutput) -> (String, String) {
+        let proto = test_run_command_report(&make_test_command_report(), output).await;
+        let details = proto.details.expect("command details");
+        (details.cmd_stdout, details.cmd_stderr)
+    }
 
-        assert_eq!(details.cmd_stdout, "test stdout");
-        assert_eq!(details.cmd_stderr, "test stderr");
+    #[tokio::test]
+    async fn test_run_command_report_keeps_the_streams_a_runner_asks_for() {
+        assert_eq!(
+            recorded_streams(EventLogOutput::Full).await,
+            ("test stdout".to_owned(), "test stderr".to_owned())
+        );
+        assert_eq!(
+            recorded_streams(EventLogOutput::Reduced).await,
+            (String::new(), String::new())
+        );
     }
 
     #[test]
@@ -3340,6 +3361,7 @@ mod tests {
                 NoopLivelinessObserver::create(),
                 false,
                 false,
+                EventLogOutput::Reduced,
                 WaitingData::new(),
             ),
         )

@@ -15,6 +15,7 @@ use buck2_error::BuckErrorOptionContext;
 use buck2_test_api::data::ArgValue;
 use buck2_test_api::data::ArgValueContent;
 use buck2_test_api::data::ConfiguredTargetHandle;
+use buck2_test_api::data::EventLogOutput;
 use buck2_test_api::data::ExecuteResponse;
 use buck2_test_api::data::ExecutionResult2;
 use buck2_test_api::data::ExecutionStatus;
@@ -178,6 +179,8 @@ impl Buck2TestRunner {
                 executor_override,
                 RequiredLocalResources { resources: vec![] },
                 false,
+                // This runner relies on buck2 to keep test output.
+                EventLogOutput::Full,
                 None,
             )
             .await
