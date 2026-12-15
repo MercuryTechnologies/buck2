@@ -89,6 +89,7 @@ impl TestTargetSpans {
                 execution_time: stats.execution_time.try_into().ok(),
                 queue_duration: stats.queue_duration.try_into().ok(),
                 results: Some(stats.results),
+                reused: 0,
             });
         }
     }

@@ -1632,6 +1632,7 @@ impl BuckTestOrchestrator<'_> {
                             )
                             .ok(),
                             timeout: test_timeout_proto(prepared_command.request.timeout()),
+                            reused: false,
                         };
                         ((result, cached), end)
                     })

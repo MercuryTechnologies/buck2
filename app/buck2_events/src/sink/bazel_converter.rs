@@ -90,23 +90,38 @@ struct TestExecution {
     start_time: Option<Timestamp>,
     end_time: Option<Timestamp>,
     duration: Option<prost_types::Duration>,
-    /// An earlier command ran the test, and this one reused its result.
-    cached_locally: bool,
 }
 
 impl TestExecution {
-    /// A process this command executed, from its span's end.
-    fn ran(
+    fn from_span_end(
         event: &buck2_data::BuckEvent,
         span_end: &buck2_data::SpanEndEvent,
         test_end: &buck2_data::TestRunEnd,
     ) -> Self {
+        let duration = test_duration(test_end.command_report.as_ref());
+        let executed_at = test_end
+            .command_report
+            .as_ref()
+            .and_then(|command| command.details.as_ref())
+            .and_then(|details| details.metadata.as_ref())
+            .and_then(|metadata| metadata.start_time);
+        let (start_time, end_time) = match executed_at {
+            // A reused run executed in an earlier command, so take its times from that
+            // execution's report rather than from this command's span.
+            Some(start) if test_end.reused => (
+                Some(start),
+                timestamp_after(Some(&start), duration.as_ref()),
+            ),
+            _ => (
+                start_time_from_span_end(span_end, event.timestamp.as_ref()),
+                event.timestamp,
+            ),
+        };
         Self {
             test_end: test_end.clone(),
-            start_time: start_time_from_span_end(span_end, event.timestamp.as_ref()),
-            end_time: event.timestamp,
-            duration: test_duration(test_end.command_report.as_ref()).or(span_end.duration),
-            cached_locally: false,
+            start_time,
+            end_time,
+            duration: duration.or(span_end.duration),
         }
     }
 
@@ -114,8 +129,14 @@ impl TestExecution {
         self.test_end.command_report.as_ref()
     }
 
+    /// True when this command reused an earlier command's execution of the test. BEP calls
+    /// this a locally cached test.
+    fn cached_locally(&self) -> bool {
+        self.test_end.reused
+    }
+
     fn cached(&self) -> bool {
-        self.cached_locally || test_cached_remotely(self.command())
+        self.cached_locally() || test_cached_remotely(self.command())
     }
 }
 
@@ -1688,7 +1709,7 @@ impl BazelEventConverter {
                         .entry(key)
                         .or_default()
                         .executions
-                        .push(TestExecution::ran(event, span_end, test_end));
+                        .push(TestExecution::from_span_end(event, span_end, test_end));
                 }
             }
             Some(buck2_data::span_end_event::Data::TestTarget(target)) => {
@@ -2686,7 +2707,7 @@ impl BazelEventConverter {
                 children: Vec::new(),
                 payload: Some(build_event::Payload::TestResult(bep::TestResult {
                     status,
-                    cached_locally: execution.cached_locally,
+                    cached_locally: execution.cached_locally(),
                     test_attempt_start_millis_epoch: timestamp_millis(
                         execution.start_time.as_ref(),
                     ),
@@ -7291,6 +7312,22 @@ fn action_outputs_from_local_action_cache(action: &buck2_data::ActionExecutionEn
         buck2_data::ActionExecutionKind::try_from(action.execution_kind),
         Ok(buck2_data::ActionExecutionKind::LocalActionCache)
     )
+}
+
+fn timestamp_after(
+    start: Option<&Timestamp>,
+    duration: Option<&prost_types::Duration>,
+) -> Option<Timestamp> {
+    let start = start?;
+    let duration = duration?;
+    let nanos = i128::from(start.seconds) * 1_000_000_000
+        + i128::from(start.nanos)
+        + i128::from(duration.seconds) * 1_000_000_000
+        + i128::from(duration.nanos);
+    Some(Timestamp {
+        seconds: i64::try_from(nanos.div_euclid(1_000_000_000)).ok()?,
+        nanos: nanos.rem_euclid(1_000_000_000) as i32,
+    })
 }
 
 fn start_time_from_span_end(
@@ -13137,6 +13174,69 @@ mod tests {
             result 1/3/1 PASSED
             summary FLAKY executions=4 runs=1 shards=3 attempts=2"#]]
         .assert_eq(&test_events(&events));
+    }
+
+    /// A run reused from an earlier command becomes a locally cached BEP test, timed from
+    /// the earlier command's execution.
+    #[test]
+    fn a_reused_test_run_is_reported_as_cached_locally() {
+        let mut converter = BazelEventConverter::default();
+        let target = configured_target();
+        let mut run_end = test_run_end_event(&target, 0);
+        if let Some(buck2_data::buck_event::Data::SpanEnd(end)) = run_end.data.as_mut()
+            && let Some(buck2_data::span_end_event::Data::TestRun(run)) = end.data.as_mut()
+            && let Some(details) = run
+                .command_report
+                .as_mut()
+                .and_then(|report| report.details.as_mut())
+        {
+            run.reused = true;
+            details.metadata = Some(buck2_data::CommandExecutionMetadata {
+                start_time: Some(Timestamp {
+                    seconds: 1_000,
+                    nanos: 0,
+                }),
+                execution_time: Some(prost_types::Duration {
+                    seconds: 2,
+                    nanos: 0,
+                }),
+                ..Default::default()
+            });
+        }
+
+        let mut events = converter.convert(1, &run_end);
+        events.extend(converter.convert(2, &end_of_test_results_event()));
+
+        let result = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref()? {
+                build_event::Payload::TestResult(result) => Some(result),
+                _ => None,
+            })
+            .expect("TestResult");
+        assert!(result.cached_locally);
+        assert_eq!(
+            result.test_attempt_start,
+            Some(Timestamp {
+                seconds: 1_000,
+                nanos: 0
+            })
+        );
+        let summary = events
+            .iter()
+            .find_map(|event| match event.payload.as_ref()? {
+                build_event::Payload::TestSummary(summary) => Some(summary),
+                _ => None,
+            })
+            .expect("TestSummary");
+        assert_eq!(summary.total_num_cached, 1);
+        assert_eq!(
+            summary.last_stop_time,
+            Some(Timestamp {
+                seconds: 1_002,
+                nanos: 0
+            })
+        );
     }
 
     /// `test.log` contains only the process's own output. Case details from the runner go in

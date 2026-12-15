@@ -3412,6 +3412,10 @@ message TestRunEnd {
   optional buck.host_sharing.HostSharingRequirements
       command_host_sharing_requirements = 3;
   google.protobuf.Duration timeout = 4;
+  // When true, this execution reused the result of an earlier command's
+  // execution on the current DICE graph, and `command_report` contains the
+  // results from that earlier run.
+  bool reused = 5;
 }
 
 // Span tracking all the work involved in testing one target. The test runner
@@ -3438,6 +3442,11 @@ message TestTargetEnd {
   google.protobuf.Duration queue_duration = 5;
   // Number of results the runner reported for the target, by status.
   TestResultCounts results = 6;
+  // Number of `commands` that reused the result of an earlier command's
+  // execution on this daemon (TestRunEnd.reused). These results come from the
+  // daemon's in-memory DICE graph; the RE action cache plays no part, and its
+  // hits are counted in `cache_hits`.
+  uint64 reused = 7;
 }
 
 // A count of TestResults for each TestStatus.
