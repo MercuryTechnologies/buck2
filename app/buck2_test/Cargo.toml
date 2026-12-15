@@ -33,6 +33,7 @@ buck2_server_ctx.workspace = true
 buck2_settings.workspace = true
 buck2_test_api.workspace = true
 buck2_util.workspace = true
+buck2_wrapper_common.workspace = true
 derive_more.workspace = true
 dice.workspace = true
 dice_futures.workspace = true
@@ -50,7 +51,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-buck2_wrapper_common.workspace = true
 expect-test.workspace = true
 maplit.workspace = true
 

@@ -55,6 +55,7 @@ struct TargetStats {
     execution_time: Duration,
     queue_duration: Duration,
     results: TestResultCounts,
+    reused: u64,
 }
 
 /// One command (a listing or a test run) that buck2 executed for a target.
@@ -62,6 +63,8 @@ pub(crate) struct TargetExecution {
     pub(crate) cache_hit: bool,
     pub(crate) execution_time: Duration,
     pub(crate) queue_duration: Option<Duration>,
+    /// This command reused the result of an earlier command's execution.
+    pub(crate) reused: bool,
 }
 
 impl TestTargetSpans {
@@ -89,7 +92,7 @@ impl TestTargetSpans {
                 execution_time: stats.execution_time.try_into().ok(),
                 queue_duration: stats.queue_duration.try_into().ok(),
                 results: Some(stats.results),
-                reused: 0,
+                reused: stats.reused,
             });
         }
     }
@@ -110,6 +113,7 @@ impl TestTargetSpans {
             stats.cache_hits += u64::from(execution.cache_hit);
             stats.execution_time += execution.execution_time;
             stats.queue_duration += execution.queue_duration.unwrap_or_default();
+            stats.reused += u64::from(execution.reused);
         }
     }
 

@@ -180,6 +180,7 @@ use buck2_test_api::data::TestResult;
 use buck2_test_api::data::TestStage;
 use buck2_test_api::data::convert::host_sharing_requirements_to_grpc;
 use buck2_test_api::protocol::TestOrchestrator;
+use buck2_wrapper_common::invocation_id::TraceId;
 use derive_more::From;
 use dice::DiceComputations;
 use dice::DiceTransaction;
@@ -495,6 +496,82 @@ impl<'a> BuckTestOrchestrator<'a> {
         }
     }
 
+    /// Emits a `TestRun` span for a run whose result DICE reused from an earlier command. The
+    /// span matches the one the earlier command emitted, with `reused` set. Reused listings
+    /// get no span.
+    async fn record_reused_run(
+        &self,
+        test_target: &ConfiguredProvidersLabel,
+        stage: &TestStage,
+        command_report: Option<buck2_data::CommandExecution>,
+        host_sharing_requirements: &HostSharingRequirements,
+        timeout: Duration,
+    ) -> buck2_error::Result<()> {
+        if !matches!(stage, TestStage::Testing { .. }) {
+            return Ok(());
+        }
+        let test_info = Self::get_test_info(
+            &mut self.dice.dupe().ctx(),
+            test_target,
+            &self.internal_runner_config,
+        )
+        .await?;
+        self.emit_reused_run(
+            test_target,
+            stage,
+            test_labels(&test_info)?,
+            command_report,
+            host_sharing_requirements,
+            timeout,
+        );
+        Ok(())
+    }
+
+    fn emit_reused_run(
+        &self,
+        test_target: &ConfiguredProvidersLabel,
+        stage: &TestStage,
+        labels: Vec<String>,
+        command_report: Option<buck2_data::CommandExecution>,
+        host_sharing_requirements: &HostSharingRequirements,
+        timeout: Duration,
+    ) {
+        let TestStage::Testing {
+            suite,
+            testcases,
+            variant,
+            repeat_count,
+        } = stage
+        else {
+            return;
+        };
+        let suite = Some(TestSuite {
+            suite_name: suite.clone(),
+            test_names: testcases.clone(),
+            target_label: Some(test_target.target().as_proto()),
+            labels,
+            variant: variant.clone(),
+            repeat_count: repeat_count.map(|count| count as u64),
+        });
+        self.events
+            .create_span_with_parent(
+                TestRunStart {
+                    suite: suite.clone(),
+                },
+                self.target_spans.span_id(test_target),
+            )
+            .end(TestRunEnd {
+                suite,
+                command_report,
+                command_host_sharing_requirements: host_sharing_requirements_to_grpc(
+                    host_sharing_requirements.clone(),
+                )
+                .ok(),
+                timeout: test_timeout_proto(Some(timeout)),
+                reused: true,
+            });
+    }
+
     async fn require_alive(
         liveliness_observer: Arc<dyn LivelinessObserver>,
     ) -> Result<(), Cancelled> {
@@ -552,6 +629,8 @@ impl<'a> BuckTestOrchestrator<'a> {
 
         let fs = self.dice.ctx().get_artifact_fs().await?;
         let pre_create_dirs = Arc::new(pre_create_dirs);
+        let stage = Arc::new(stage);
+        let host_sharing_requirements = Arc::new(host_sharing_requirements);
 
         let ExecuteData {
             stdout,
@@ -561,6 +640,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             execution_kind,
             outputs,
             command_execution,
+            executed_by,
             ..
         } = prepare_and_execute(
             &mut self.dice.dupe().ctx(),
@@ -572,10 +652,10 @@ impl<'a> BuckTestOrchestrator<'a> {
                 executor_override: executor_override.map(Arc::new),
                 required_local_resources: Arc::new(required_local_resources),
                 pre_create_dirs: pre_create_dirs.dupe(),
-                stage: Arc::new(stage),
+                stage: stage.dupe(),
                 options: self.session.options(),
                 timeout,
-                host_sharing_requirements: host_sharing_requirements.into(),
+                host_sharing_requirements: host_sharing_requirements.dupe(),
                 disable_test_execution_caching,
                 event_log_output,
             },
@@ -584,6 +664,21 @@ impl<'a> BuckTestOrchestrator<'a> {
             &self.internal_runner_config,
         )
         .await?;
+
+        // DICE can return an execution from an earlier command, which emitted its `TestRun`
+        // span there. Emit a span for it in this command too, so that consumers of this
+        // command's events (BES, the console) see the run.
+        let reused = executed_by != *self.events.trace_id();
+        if reused {
+            self.record_reused_run(
+                &test_target,
+                &stage,
+                command_execution.clone(),
+                &host_sharing_requirements,
+                timeout,
+            )
+            .await?;
+        }
 
         self.target_spans.record_execution(
             &test_target,
@@ -597,6 +692,7 @@ impl<'a> BuckTestOrchestrator<'a> {
                 ),
                 execution_time: timing.execution_time,
                 queue_duration: timing.queue_duration,
+                reused,
             },
         );
 
@@ -1443,6 +1539,10 @@ struct ExecuteData {
     pub command_execution: Option<buck2_data::CommandExecution>,
     #[allocative(skip)]
     pub waiting_data: WaitingData,
+    /// The command that executed this. DICE caches passing executions (`TestExecutionKey`), so
+    /// a later command can receive this value without executing anything itself.
+    #[allocative(skip)]
+    pub executed_by: TraceId,
 }
 
 impl BuckTestOrchestrator<'_> {
@@ -1718,6 +1818,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                executed_by: events.trace_id().dupe(),
             },
             CommandExecutionStatus::Failure { execution_kind, .. }
             | CommandExecutionStatus::WorkerFailure { execution_kind } => ExecuteData {
@@ -1731,6 +1832,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                executed_by: events.trace_id().dupe(),
             },
             CommandExecutionStatus::TimedOut {
                 duration,
@@ -1744,6 +1846,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                executed_by: events.trace_id().dupe(),
             },
             CommandExecutionStatus::Error {
                 error,
@@ -1760,6 +1863,7 @@ impl BuckTestOrchestrator<'_> {
                 outputs,
                 command_execution,
                 waiting_data,
+                executed_by: events.trace_id().dupe(),
             },
             CommandExecutionStatus::Cancelled {
                 execution_kind: _,
@@ -3202,7 +3306,6 @@ mod tests {
     use buck2_test_api::data::TestStage;
     use buck2_test_api::data::TestStatus;
     use buck2_util::time_span::TimeSpan;
-    use buck2_wrapper_common::invocation_id::TraceId;
     use dice::UserComputationData;
     use dice::testing::DiceBuilder;
     use expect_test::expect;
@@ -3582,6 +3685,7 @@ mod tests {
                         target_span = event.span_id();
                         "TestTarget {".to_owned()
                     }
+                    Start::TestRun(..) => "TestRun {".to_owned(),
                     other => format!("{other:?}"),
                 },
                 Data::SpanEnd(end) => match end.data.as_ref().unwrap() {
@@ -3593,6 +3697,7 @@ mod tests {
                         let figures = [
                             ("commands", end.commands),
                             ("cache_hits", end.cache_hits),
+                            ("reused", end.reused),
                             ("execution_ms", millis(end.execution_time)),
                             ("queue_ms", millis(end.queue_duration)),
                             ("pass", results.pass),
@@ -3607,6 +3712,8 @@ mod tests {
                         }
                         line
                     }
+                    End::TestRun(end) if end.reused => "} reused".to_owned(),
+                    End::TestRun(..) => "}".to_owned(),
                     End::SpanCancelled(..) if event.span_id() == target_span => {
                         "} cancelled".to_owned()
                     }
@@ -3718,6 +3825,7 @@ mod tests {
                 cache_hit: false,
                 execution_time: Duration::from_millis(30),
                 queue_duration: Some(Duration::from_millis(5)),
+                reused: false,
             },
         );
         spans.record_execution(
@@ -3726,13 +3834,46 @@ mod tests {
                 cache_hit: true,
                 execution_time: Duration::from_millis(12),
                 queue_duration: None,
+                reused: true,
             },
         );
         orchestrator.test_target_finished(handle).await?;
 
         expect![[r#"
             TestTarget {
-            } commands=2 cache_hits=1 execution_ms=42 queue_ms=5"#]]
+            } commands=2 cache_hits=1 reused=1 execution_ms=42 queue_ms=5"#]]
+        .assert_eq(&event_log(&mut events));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_run_reused_from_an_earlier_command_has_a_span_in_this_one() -> buck2_error::Result<()>
+    {
+        let (orchestrator, handle, mut events) = make_recording().await?;
+        let target = orchestrator.session.get(handle)?;
+        let stage = TestStage::Testing {
+            suite: "suite".to_owned(),
+            testcases: vec!["main".to_owned()],
+            variant: None,
+            repeat_count: None,
+        };
+
+        orchestrator.test_target_started(handle).await?;
+        orchestrator.emit_reused_run(
+            &target,
+            &stage,
+            Vec::new(),
+            None,
+            &HostSharingRequirements::default(),
+            Duration::from_secs(1),
+        );
+        orchestrator.test_target_finished(handle).await?;
+
+        expect![[r#"
+            TestTarget {
+              TestRun {
+              } reused
+            }"#]]
         .assert_eq(&event_log(&mut events));
         Ok(())
     }
