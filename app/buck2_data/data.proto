@@ -2003,6 +2003,11 @@ message TestSuite {
   repeated string test_names = 2;
   ConfiguredTargetLabel target_label = 3;
   repeated string labels = 4;
+  // Set for test runs, from the runner's request (`Testing` in test.proto).
+  // `variant` distinguishes different ways of running the same tests, and
+  // `repeat_count` distinguishes repeated runs of the same tests.
+  optional string variant = 5;
+  optional uint64 repeat_count = 6;
 }
 
 // An event that marks the beginning of a command.

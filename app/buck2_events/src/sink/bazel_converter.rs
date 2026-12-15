@@ -8565,6 +8565,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(passing),
                                 labels: Vec::new(),
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -10261,6 +10263,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target),
                                 labels: vec!["ci".to_owned()],
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -10689,6 +10693,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target),
                                 labels: vec!["ci".to_owned()],
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -10804,6 +10810,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target),
                                 labels: vec!["ci".to_owned()],
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -12580,6 +12588,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target.clone()),
                                 labels: vec!["ci".to_owned(), "small".to_owned()],
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -12695,6 +12705,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target),
                                 labels: Vec::new(),
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -12771,6 +12783,8 @@ mod tests {
                             test_names: Vec::new(),
                             target_label: Some(target.clone()),
                             labels: Vec::new(),
+                            variant: None,
+                            repeat_count: None,
                         }),
                         command_report: Some(buck2_data::CommandExecution {
                             details: Some(buck2_data::CommandExecutionDetails {
@@ -13015,6 +13029,8 @@ mod tests {
                                 test_names: vec!["test_fails".to_owned()],
                                 target_label: Some(target),
                                 labels: Vec::new(),
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -13135,6 +13151,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target),
                                 labels: Vec::new(),
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -13197,6 +13215,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target),
                                 labels: Vec::new(),
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -13298,6 +13318,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target),
                                 labels: Vec::new(),
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {
@@ -13654,6 +13676,8 @@ mod tests {
                                 test_names: vec!["test_passes".to_owned()],
                                 target_label: Some(target.clone()),
                                 labels: Vec::new(),
+                                variant: None,
+                                repeat_count: None,
                             }),
                             command_report: Some(buck2_data::CommandExecution {
                                 details: Some(buck2_data::CommandExecutionDetails {

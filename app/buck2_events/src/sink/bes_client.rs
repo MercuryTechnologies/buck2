@@ -5288,6 +5288,8 @@ mod tests {
                             test_names: Vec::new(),
                             target_label: Some(target(name)),
                             labels: Vec::new(),
+                            variant: None,
+                            repeat_count: None,
                         }),
                         command_report: Some(buck2_data::CommandExecution {
                             details: Some(buck2_data::CommandExecutionDetails {

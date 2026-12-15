@@ -1172,6 +1172,8 @@ impl TestOrchestrator for BuckTestOrchestrator<'_> {
                     test_names: names,
                     target_label: Some(test_target.target().as_proto()),
                     labels,
+                    variant: None,
+                    repeat_count: None,
                 })),
             },
             self.target_spans.span_id(&test_target),
@@ -1582,13 +1584,18 @@ impl BuckTestOrchestrator<'_> {
                 result
             }
             TestStage::Testing {
-                suite, testcases, ..
+                suite,
+                testcases,
+                variant,
+                repeat_count,
             } => {
                 let test_suite = Some(TestSuite {
                     suite_name: suite.clone(),
                     test_names: testcases.clone(),
                     target_label: Some(test_target.target.as_proto()),
                     labels: test_labels.to_vec(),
+                    variant: variant.clone(),
+                    repeat_count: repeat_count.map(|count| count as u64),
                 });
                 let start = TestRunStart {
                     suite: test_suite.clone(),
