@@ -139,6 +139,7 @@ use crate::orchestrator::BuckTestOrchestrator;
 use crate::orchestrator::ExecutorMessage;
 use crate::session::TestSession;
 use crate::session::TestSessionOptions;
+use crate::target_spans::HasTestTargetSpans;
 use crate::translations::build_configured_target_handle;
 
 struct TestOutcome {
@@ -1010,6 +1011,12 @@ async fn test_targets(
                     .shutdown()
                     .await
                     .buck_error_context("Failed to shutdown orchestrator")?;
+
+                // The runner may have exited before reporting the end of its results.
+                // Cancel the target spans it left open.
+                ctx.per_transaction_data()
+                    .get_test_target_spans()
+                    .cancel_all();
 
                 let local_resource_registry = ctx.ctx().get_local_resource_registry()?;
 

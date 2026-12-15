@@ -92,6 +92,7 @@ message SpanStartEvent {
     ComputeDetailedAggregatedMetricsStart compute_detailed_aggregated_metrics =
         89;
     ReSubmitStart re_submit = 91;
+    TestTargetStart test_target = 92;
     // Used in Buck unit tests.
     FakeStart fake = 999;
   }
@@ -146,6 +147,7 @@ message SpanEndEvent {
     ComputeDetailedAggregatedMetricsEnd compute_detailed_aggregated_metrics =
         89;
     ReSubmitEnd re_submit = 91;
+    TestTargetEnd test_target = 92;
     // Used in Buck unit tests.
     FakeEnd fake = 999;
   }
@@ -3405,6 +3407,47 @@ message TestRunEnd {
   optional buck.host_sharing.HostSharingRequirements
       command_host_sharing_requirements = 3;
   google.protobuf.Duration timeout = 4;
+}
+
+// Span tracking all the work involved in testing one target. The test runner
+// requests marks for the start and end of these. Test runners that don't
+// request these won't generate these events on the buck2 side.
+//
+// Note that the duration (like ActionExecution's top level span) includes
+// queued time. The equivalent of action execution stages here are child
+// TestRun spans under this one.
+message TestTargetStart {
+  ConfiguredTargetLabel target_label = 1;
+}
+
+message TestTargetEnd {
+  ConfiguredTargetLabel target_label = 1;
+  // Number of commands (listings and test runs) buck2 executed for the
+  // target.
+  uint64 commands = 2;
+  // Number of `commands` that hit the action cache or remote dep file cache.
+  uint64 cache_hits = 3;
+  // Total execution time of `commands`.
+  google.protobuf.Duration execution_time = 4;
+  // Total time `commands` spent queued.
+  google.protobuf.Duration queue_duration = 5;
+  // Number of results the runner reported for the target, by status.
+  TestResultCounts results = 6;
+}
+
+// A count of TestResults for each TestStatus.
+message TestResultCounts {
+  uint64 pass = 1;
+  uint64 fail = 2;
+  uint64 skip = 3;
+  uint64 omitted = 4;
+  uint64 fatal = 5;
+  uint64 timeout = 6;
+  uint64 unknown = 7;
+  uint64 rerun = 8;
+  uint64 listing_success = 9;
+  uint64 listing_failed = 10;
+  uint64 infra_failure = 11;
 }
 
 message FileWatcherStart {

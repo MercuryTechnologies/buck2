@@ -50,6 +50,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+buck2_wrapper_common.workspace = true
+expect-test.workspace = true
 maplit.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

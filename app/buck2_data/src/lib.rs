@@ -166,6 +166,7 @@ impl_from_boxed_event!(
     DepFileUpload(DepFileUploadEnd),
     TestDiscovery(TestDiscoveryEnd),
     TestRun(TestRunEnd),
+    TestTarget(TestTargetEnd),
 );
 impl_from_boxed_event!(
     instant_event,

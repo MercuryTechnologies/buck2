@@ -36,6 +36,8 @@ use buck2_test_proto::PrepareForLocalExecutionResponse;
 use buck2_test_proto::ReportTestResultRequest;
 use buck2_test_proto::ReportTestSessionRequest;
 use buck2_test_proto::ReportTestsDiscoveredRequest;
+use buck2_test_proto::TestTargetFinishedRequest;
+use buck2_test_proto::TestTargetStartedRequest;
 use buck2_test_proto::Testing;
 use buck2_test_proto::UploadFileToCasRequest;
 use buck2_test_proto::UploadFileToCasResponse;
@@ -318,6 +320,34 @@ impl TestOrchestratorClient {
         Ok(())
     }
 
+    pub async fn test_target_started(
+        &self,
+        target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        let target = target.try_into().buck_error_context("Invalid `target`")?;
+        self.test_orchestrator_client
+            .clone()
+            .test_target_started(TestTargetStartedRequest {
+                target: Some(target),
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn test_target_finished(
+        &self,
+        target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        let target = target.try_into().buck_error_context("Invalid `target`")?;
+        self.test_orchestrator_client
+            .clone()
+            .test_target_finished(TestTargetFinishedRequest {
+                target: Some(target),
+            })
+            .await?;
+        Ok(())
+    }
+
     pub async fn upload_to_cas(
         &self,
         local_path: String,
@@ -429,6 +459,17 @@ impl TestOrchestrator for TestOrchestratorClient {
 
     async fn attach_info_message(&self, message: String) -> buck2_error::Result<()> {
         self.attach_info_message(message).await
+    }
+
+    async fn test_target_started(&self, target: ConfiguredTargetHandle) -> buck2_error::Result<()> {
+        self.test_target_started(target).await
+    }
+
+    async fn test_target_finished(
+        &self,
+        target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        self.test_target_finished(target).await
     }
 
     async fn upload_to_cas(
@@ -666,6 +707,48 @@ where
                 .attach_info_message(message)
                 .await
                 .buck_error_context("Failed to attach info messages")?;
+
+            Ok(Empty {})
+        })
+        .await
+    }
+
+    async fn test_target_started(
+        &self,
+        request: tonic::Request<TestTargetStartedRequest>,
+    ) -> Result<tonic::Response<Empty>, tonic::Status> {
+        to_tonic(async move {
+            let TestTargetStartedRequest { target } = request.into_inner();
+            let target = target
+                .internal_error("Missing `target`")?
+                .try_into()
+                .buck_error_context("Invalid `target`")?;
+
+            self.inner
+                .test_target_started(target)
+                .await
+                .buck_error_context("Failed to start a test target")?;
+
+            Ok(Empty {})
+        })
+        .await
+    }
+
+    async fn test_target_finished(
+        &self,
+        request: tonic::Request<TestTargetFinishedRequest>,
+    ) -> Result<tonic::Response<Empty>, tonic::Status> {
+        to_tonic(async move {
+            let TestTargetFinishedRequest { target } = request.into_inner();
+            let target = target
+                .internal_error("Missing `target`")?
+                .try_into()
+                .buck_error_context("Invalid `target`")?;
+
+            self.inner
+                .test_target_finished(target)
+                .await
+                .buck_error_context("Failed to finish a test target")?;
 
             Ok(Empty {})
         })

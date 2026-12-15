@@ -117,6 +117,24 @@ pub trait TestOrchestrator: Send + Sync {
         required_local_resources: RequiredLocalResources,
     ) -> buck2_error::Result<PrepareForLocalExecutionResult>;
 
+    /// Call this when the runner has started work on `target` to record per-test-target
+    /// statistics. Runners using this should call `test_target_finished` when done with a
+    /// target.
+    async fn test_target_started(
+        &self,
+        _target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        Ok(())
+    }
+
+    /// Call this when the runner has finished work on `target`.
+    async fn test_target_finished(
+        &self,
+        _target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        Ok(())
+    }
+
     /// attach a message containing information that the executor wants to be surfaced
     /// to the user
     async fn attach_info_message(&self, message: String) -> buck2_error::Result<()>;

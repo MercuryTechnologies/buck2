@@ -53,6 +53,20 @@ pub async fn run_internal_test(
     timeout: Duration,
 ) -> buck2_error::Result<()> {
     let target_handle = spec.target.handle;
+    orchestrator.test_target_started(target_handle).await?;
+    let result = run_internal_test_inner(orchestrator, spec, listing_spec, provider, timeout).await;
+    let finished = orchestrator.test_target_finished(target_handle).await;
+    result.and(finished)
+}
+
+async fn run_internal_test_inner(
+    orchestrator: &dyn TestOrchestrator,
+    spec: ExternalRunnerSpec,
+    listing_spec: ExternalRunnerSpec,
+    provider: &OwnedInternalRunnerTestInfo,
+    timeout: Duration,
+) -> buck2_error::Result<()> {
+    let target_handle = spec.target.handle;
     let suite = spec.target.label.to_string();
 
     // `'v`-branded views of the provider must not be held across awaits (only the `OwnedFrozen`

@@ -213,6 +213,9 @@ use crate::local_resource_setup::required_providers;
 use crate::remote_storage;
 use crate::session::TestSession;
 use crate::session::TestSessionOptions;
+use crate::target_spans::HasTestTargetSpans;
+use crate::target_spans::TargetExecution;
+use crate::target_spans::TestTargetSpans;
 use crate::translations;
 
 const MAX_SUFFIX_LEN: usize = 1024;
@@ -417,6 +420,7 @@ pub struct BuckTestOrchestrator<'a: 'static> {
     cancellations: &'a CancellationContext,
     re_client: Arc<remote_storage::ReClientWithCache>,
     internal_runner_config: InternalRunnerConfig,
+    target_spans: Arc<TestTargetSpans>,
 }
 
 /// The buckconfig fallbacks are read from the root cell's full buckconfig, which follows
@@ -453,6 +457,7 @@ impl<'a> BuckTestOrchestrator<'a> {
         let re_client = Arc::new(remote_storage::ReClientWithCache::new(
             dice.per_transaction_data().get_re_client().dupe(),
         ));
+        let target_spans = dice.per_transaction_data().get_test_target_spans();
         Ok(Self::from_parts(
             dice,
             session,
@@ -462,6 +467,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             cancellations,
             re_client,
             internal_runner_config,
+            target_spans,
         ))
     }
 
@@ -474,6 +480,7 @@ impl<'a> BuckTestOrchestrator<'a> {
         cancellations: &'a CancellationContext,
         re_client: Arc<remote_storage::ReClientWithCache>,
         internal_runner_config: InternalRunnerConfig,
+        target_spans: Arc<TestTargetSpans>,
     ) -> BuckTestOrchestrator<'a> {
         Self {
             dice,
@@ -484,6 +491,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             cancellations,
             re_client,
             internal_runner_config,
+            target_spans,
         }
     }
 
@@ -558,7 +566,7 @@ impl<'a> BuckTestOrchestrator<'a> {
             &mut self.dice.dupe().ctx(),
             self.cancellations,
             TestExecutionKey {
-                test_target,
+                test_target: test_target.dupe(),
                 cmd: Arc::new(cmd),
                 env: Arc::new(env),
                 executor_override: executor_override.map(Arc::new),
@@ -576,6 +584,21 @@ impl<'a> BuckTestOrchestrator<'a> {
             &self.internal_runner_config,
         )
         .await?;
+
+        self.target_spans.record_execution(
+            &test_target,
+            TargetExecution {
+                cache_hit: matches!(
+                    execution_kind,
+                    Some(
+                        CommandExecutionKind::ActionCache { .. }
+                            | CommandExecutionKind::RemoteDepFileCache { .. }
+                    )
+                ),
+                execution_time: timing.execution_time,
+                queue_duration: timing.queue_duration,
+            },
+        );
 
         Self::require_alive(self.liveliness_observer.dupe()).await?;
 
@@ -1115,11 +1138,13 @@ impl TestOrchestrator for BuckTestOrchestrator<'_> {
     async fn report_test_result(&self, r: TestResult) -> buck2_error::Result<()> {
         // Every result is an event, whatever `--test-output` says: the event log and BES record
         // them all, and the console filters what it shows.
-        let event = buck2_data::instant_event::Data::TestResult(translations::convert_test_result(
-            r.clone(),
-            &self.session,
-        )?);
-        self.events.instant_event(event);
+        let target = self.session.get(r.target)?;
+        let result = translations::convert_test_result(r.clone(), &self.session)?;
+        self.target_spans.record_result(&target, result.status());
+        self.events.instant_event_with_parent(
+            buck2_data::instant_event::Data::TestResult(result),
+            self.target_spans.span_id(&target),
+        );
         self.results_channel
             .unbounded_send(Ok(ExecutorMessage::TestResult(r)))
             .map_err(|_| {
@@ -1140,14 +1165,17 @@ impl TestOrchestrator for BuckTestOrchestrator<'_> {
             Self::get_test_info(&mut dice, &test_target, &self.internal_runner_config).await?;
         let labels = test_labels(&test_info)?;
 
-        self.events.instant_event(TestDiscovery {
-            data: Some(buck2_data::test_discovery::Data::Tests(TestSuite {
-                suite_name: suite,
-                test_names: names,
-                target_label: Some(test_target.target().as_proto()),
-                labels,
-            })),
-        });
+        self.events.instant_event_with_parent(
+            TestDiscovery {
+                data: Some(buck2_data::test_discovery::Data::Tests(TestSuite {
+                    suite_name: suite,
+                    test_names: names,
+                    target_label: Some(test_target.target().as_proto()),
+                    labels,
+                })),
+            },
+            self.target_spans.span_id(&test_target),
+        );
 
         Ok(())
     }
@@ -1169,6 +1197,8 @@ impl TestOrchestrator for BuckTestOrchestrator<'_> {
 
     async fn end_of_test_results(&self, exit_code: i32) -> buck2_error::Result<()> {
         self.session.release_all();
+        // Cancel the target spans the runner left open.
+        self.target_spans.cancel_all();
         self.events.instant_event(EndOfTestResults { exit_code });
         self.results_channel
             .unbounded_send(Ok(ExecutorMessage::ExitCode(exit_code)))
@@ -1361,6 +1391,21 @@ impl TestOrchestrator for BuckTestOrchestrator<'_> {
         ))
     }
 
+    async fn test_target_started(&self, target: ConfiguredTargetHandle) -> buck2_error::Result<()> {
+        let target = self.session.get(target)?;
+        self.target_spans.start(&self.events, &target);
+        Ok(())
+    }
+
+    async fn test_target_finished(
+        &self,
+        target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        let target = self.session.get(target)?;
+        self.target_spans.finish(&target);
+        Ok(())
+    }
+
     async fn attach_info_message(&self, message: String) -> buck2_error::Result<()> {
         self.results_channel
             .unbounded_send(Ok(ExecutorMessage::InfoMessage(message)))
@@ -1435,6 +1480,11 @@ impl BuckTestOrchestrator<'_> {
         waiting_data: WaitingData,
     ) -> Result<ExecuteData, ExecuteError> {
         let events = dice.per_transaction_data().get_dispatcher().dupe();
+        // Parent the command under the target's span when the runner opened one.
+        let target_span = dice
+            .per_transaction_data()
+            .get_test_target_spans()
+            .span_id(test_target_label);
         let manager = CommandExecutionManager::new(
             Box::new(MutexClaimManager::new()),
             events.dupe(),
@@ -1469,7 +1519,8 @@ impl BuckTestOrchestrator<'_> {
                     labels: test_labels.to_vec(),
                 };
                 let (result, cached) = events
-                    .span_async(start, async move {
+                    .create_span_with_parent(start, target_span)
+                    .wrap_future(async move {
                         let (result, cached) = if *cacheable {
                             match executor
                                 .action_cache(manager, &prepared_command, cancellation)
@@ -1543,7 +1594,8 @@ impl BuckTestOrchestrator<'_> {
                     suite: test_suite.clone(),
                 };
                 let (result, cached) = events
-                    .span_async(start, async move {
+                    .create_span_with_parent(start, target_span)
+                    .wrap_future(async move {
                         let (result, cached) = if re_cache_enabled {
                             match executor
                                 .action_cache(manager, &prepared_command, cancellation)
@@ -3130,6 +3182,9 @@ mod tests {
     use buck2_core::fs::buck_out_path::BuckOutPathResolver;
     use buck2_core::fs::project::ProjectRootTemp;
     use buck2_data::local_command::EnvironmentRule;
+    use buck2_events::create_source_sink_pair;
+    use buck2_events::daemon_id::DaemonId;
+    use buck2_events::source::ChannelEventSource;
     use buck2_execute::digest_config::SetDigestConfig;
     use buck2_execute::execute::action_digest::ActionDigest;
     use buck2_execute::execute::manager::CommandExecutionManagerExt;
@@ -3139,14 +3194,17 @@ mod tests {
     use buck2_test_api::data::TestStage;
     use buck2_test_api::data::TestStatus;
     use buck2_util::time_span::TimeSpan;
+    use buck2_wrapper_common::invocation_id::TraceId;
     use dice::UserComputationData;
     use dice::testing::DiceBuilder;
+    use expect_test::expect;
     use futures::channel::mpsc;
     use futures::channel::mpsc::UnboundedReceiver;
     use futures::future;
     use futures::stream::TryStreamExt;
 
     use super::*;
+    use crate::target_spans::InitTestTargetSpans;
 
     fn make_test_command_report() -> CommandExecutionReport {
         let digest_config = DigestConfig::testing_default();
@@ -3203,6 +3261,15 @@ mod tests {
         BuckTestOrchestrator<'static>,
         UnboundedReceiver<buck2_error::Result<ExecutorMessage>>,
     )> {
+        make_with_events(EventDispatcher::null()).await
+    }
+
+    async fn make_with_events(
+        events: EventDispatcher,
+    ) -> buck2_error::Result<(
+        BuckTestOrchestrator<'static>,
+        UnboundedReceiver<buck2_error::Result<ExecutorMessage>>,
+    )> {
         let fs = ProjectRootTemp::new().unwrap();
 
         let cell_resolver = CellResolver::testing_with_name_and_path(
@@ -3210,9 +3277,11 @@ mod tests {
             CellRootPathBuf::new(ProjectRelativePathBuf::unchecked_new("cell".to_owned())),
         );
         let buckout_path = ProjectRelativePathBuf::unchecked_new("buck_out/v2".into());
+        let mut data = UserComputationData::new();
+        data.init_test_target_spans();
         let mut dice = DiceBuilder::new()
             .set_data(|d| d.set_testing_io_provider(&fs))
-            .build(UserComputationData::new())
+            .build(data)
             .await
             .unwrap();
         dice.set_isolation_dir(fs.path().resolve(&buckout_path))?;
@@ -3228,16 +3297,18 @@ mod tests {
             UnconfiguredRemoteExecutionClient::testing_new_dummy(),
         ));
 
+        let target_spans = dice.per_transaction_data().get_test_target_spans();
         Ok((
             BuckTestOrchestrator::from_parts(
                 dice,
                 Arc::new(TestSession::new(Default::default())),
                 NoopLivelinessObserver::create(),
                 sender,
-                EventDispatcher::null(),
+                events,
                 CancellationContext::testing(),
                 re_client,
                 InternalRunnerConfig::parse(None),
+                target_spans,
             ),
             receiver,
         ))
@@ -3289,6 +3360,7 @@ mod tests {
         let digest_config = DigestConfig::testing_default();
         let mut data = UserComputationData::new();
         data.data.set(EventDispatcher::null());
+        data.init_test_target_spans();
         let dice = DiceBuilder::new()
             .set_data(|d| {
                 d.set_testing_io_provider(&temp);
@@ -3449,6 +3521,211 @@ mod tests {
             ]
         );
 
+        Ok(())
+    }
+
+    /// An orchestrator for one registered target, and the events it emits.
+    async fn make_recording() -> buck2_error::Result<(
+        BuckTestOrchestrator<'static>,
+        ConfiguredTargetHandle,
+        ChannelEventSource,
+    )> {
+        let (source, sink) = create_source_sink_pair();
+        let events = EventDispatcher::new(TraceId::new(), DaemonId::new(), sink);
+        // The results channel is not what these tests look at, but reporting needs it open.
+        let (orchestrator, channel) = make_with_events(events).await?;
+        std::mem::forget(channel);
+        let target = orchestrator.session.register(ConfiguredProvidersLabel::new(
+            ConfiguredTargetLabel::testing_parse("cell//pkg:foo", ConfigurationData::testing_new()),
+            Default::default(),
+        ));
+        Ok((orchestrator, target, source))
+    }
+
+    fn result(target: ConfiguredTargetHandle, name: &str, status: TestStatus) -> TestResult {
+        TestResult {
+            target,
+            status,
+            msg: None,
+            name: name.to_owned(),
+            duration: None,
+            details: String::new(),
+            max_memory_used_bytes: None,
+            start_time: None,
+        }
+    }
+
+    /// Renders the events emitted so far, one per line. Events under a `TestTarget` span are
+    /// indented inside its braces, and the closing line lists the non-zero statistics from the
+    /// span's end event.
+    fn event_log(source: &mut ChannelEventSource) -> String {
+        use buck2_data::buck_event::Data;
+        use buck2_data::instant_event::Data as Instant;
+        use buck2_data::span_end_event::Data as End;
+        use buck2_data::span_start_event::Data as Start;
+
+        let mut target_span = None;
+        let mut log = Vec::new();
+        while let Some(event) = source.try_receive() {
+            let event = event.unpack_buck().unwrap().clone();
+            let line = match event.data() {
+                Data::SpanStart(start) => match start.data.as_ref().unwrap() {
+                    Start::TestTarget(..) => {
+                        target_span = event.span_id();
+                        "TestTarget {".to_owned()
+                    }
+                    other => format!("{other:?}"),
+                },
+                Data::SpanEnd(end) => match end.data.as_ref().unwrap() {
+                    End::TestTarget(end) => {
+                        let results = end.results.unwrap_or_default();
+                        let millis = |d: Option<prost_types::Duration>| {
+                            d.map_or(0, |d| d.seconds as u64 * 1000 + d.nanos as u64 / 1_000_000)
+                        };
+                        let figures = [
+                            ("commands", end.commands),
+                            ("cache_hits", end.cache_hits),
+                            ("execution_ms", millis(end.execution_time)),
+                            ("queue_ms", millis(end.queue_duration)),
+                            ("pass", results.pass),
+                            ("fail", results.fail),
+                            ("skip", results.skip),
+                        ];
+                        let mut line = "}".to_owned();
+                        for (name, value) in figures {
+                            if value != 0 {
+                                line.push_str(&format!(" {name}={value}"));
+                            }
+                        }
+                        line
+                    }
+                    End::SpanCancelled(..) if event.span_id() == target_span => {
+                        "} cancelled".to_owned()
+                    }
+                    other => format!("{other:?}"),
+                },
+                Data::Instant(instant) => match instant.data.as_ref().unwrap() {
+                    Instant::TestResult(result) => result.name.clone(),
+                    Instant::TestDiscovery(..) => "TestDiscovery".to_owned(),
+                    Instant::EndOfTestResults(..) => "EndOfTestResults".to_owned(),
+                    other => format!("{other:?}"),
+                },
+                other => format!("{other:?}"),
+            };
+            let inside = target_span.is_some() && event.parent_id() == target_span;
+            log.push(format!("{}{line}", if inside { "  " } else { "" }));
+        }
+        log.join("\n")
+    }
+
+    #[tokio::test]
+    async fn a_target_span_holds_the_target_results_and_counts_them() -> buck2_error::Result<()> {
+        let (orchestrator, target, mut events) = make_recording().await?;
+
+        orchestrator.test_target_started(target).await?;
+        orchestrator
+            .report_test_result(result(target, "first", TestStatus::PASS))
+            .await?;
+        orchestrator
+            .report_test_result(result(target, "second", TestStatus::FAIL))
+            .await?;
+        orchestrator.test_target_finished(target).await?;
+        orchestrator
+            .report_test_result(result(target, "late", TestStatus::PASS))
+            .await?;
+
+        expect![[r#"
+            TestTarget {
+              first
+              second
+            } pass=1 fail=1
+            late"#]]
+        .assert_eq(&event_log(&mut events));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_runner_that_names_no_target_gets_no_target_span() -> buck2_error::Result<()> {
+        let (orchestrator, target, mut events) = make_recording().await?;
+
+        orchestrator
+            .report_test_result(result(target, "first", TestStatus::PASS))
+            .await?;
+        orchestrator.end_of_test_results(0).await?;
+
+        expect![[r#"
+            first
+            EndOfTestResults"#]]
+        .assert_eq(&event_log(&mut events));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn starting_twice_and_finishing_unstarted_do_nothing() -> buck2_error::Result<()> {
+        let (orchestrator, target, mut events) = make_recording().await?;
+
+        orchestrator.test_target_finished(target).await?;
+        orchestrator.test_target_started(target).await?;
+        orchestrator
+            .report_test_result(result(target, "first", TestStatus::PASS))
+            .await?;
+        orchestrator.test_target_started(target).await?;
+        orchestrator.test_target_finished(target).await?;
+        orchestrator.test_target_finished(target).await?;
+
+        expect![[r#"
+            TestTarget {
+              first
+            } pass=1"#]]
+        .assert_eq(&event_log(&mut events));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_target_left_open_is_cancelled_before_the_end_of_results() -> buck2_error::Result<()>
+    {
+        let (orchestrator, target, mut events) = make_recording().await?;
+
+        orchestrator.test_target_started(target).await?;
+        orchestrator.end_of_test_results(1).await?;
+
+        expect![[r#"
+            TestTarget {
+            } cancelled
+            EndOfTestResults"#]]
+        .assert_eq(&event_log(&mut events));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_target_span_sums_the_commands_run_for_it() -> buck2_error::Result<()> {
+        let (orchestrator, handle, mut events) = make_recording().await?;
+        let target = orchestrator.session.get(handle)?;
+        let spans = &orchestrator.target_spans;
+
+        orchestrator.test_target_started(handle).await?;
+        spans.record_execution(
+            &target,
+            TargetExecution {
+                cache_hit: false,
+                execution_time: Duration::from_millis(30),
+                queue_duration: Some(Duration::from_millis(5)),
+            },
+        );
+        spans.record_execution(
+            &target,
+            TargetExecution {
+                cache_hit: true,
+                execution_time: Duration::from_millis(12),
+                queue_duration: None,
+            },
+        );
+        orchestrator.test_target_finished(handle).await?;
+
+        expect![[r#"
+            TestTarget {
+            } commands=2 cache_hits=1 execution_ms=42 queue_ms=5"#]]
+        .assert_eq(&event_log(&mut events));
         Ok(())
     }
 

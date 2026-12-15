@@ -533,6 +533,7 @@ pub fn display_event(
             }
             Data::ReleaseLocalResources(..) => Ok(EventDisplay::bare("Releasing local resources")),
             Data::BxlEnsureArtifacts(..) => Err(ParseEventError::UnexpectedEvent.into()),
+            Data::TestTarget(..) => Err(ParseEventError::UnexpectedEvent.into()),
             Data::ActionErrorHandlerExecution(..) => Ok(EventDisplay::bare(
                 "Running error handler on action failure",
             )),

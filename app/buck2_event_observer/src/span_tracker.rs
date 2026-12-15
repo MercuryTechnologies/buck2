@@ -505,7 +505,9 @@ pub fn is_span_shown(event: &BuckEvent) -> bool {
             | Data::CommandCritical(..)
             | Data::Materialization(..)
             | Data::DiceCriticalSection(..)
-            | Data::BxlEnsureArtifacts(..),
+            | Data::BxlEnsureArtifacts(..)
+            // The console shows the target's commands, so the span around them stays hidden.
+            | Data::TestTarget(..),
         ) => false,
         Some(
             Data::ActionExecution(..)

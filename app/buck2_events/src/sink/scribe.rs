@@ -336,6 +336,8 @@ fn should_send_event_data(
                     | Data::ExecutorStage(..)
                     | Data::Load(..),
                 ) if preserve_bazel_logs => true,
+                #[cfg(not(fbcode_build))]
+                Some(Data::TestTarget(..)) => true,
                 None => false,
                 _ => false,
             }
@@ -358,6 +360,8 @@ fn should_send_event_data(
                 Some(Data::Materialization(..)) => true,
                 Some(Data::TestDiscovery(..)) => true,
                 Some(Data::TestRun(..)) => true,
+                #[cfg(not(fbcode_build))]
+                Some(Data::TestTarget(..)) => true,
                 None => false,
                 _ => false,
             }
