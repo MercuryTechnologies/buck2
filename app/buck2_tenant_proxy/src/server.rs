@@ -218,7 +218,7 @@ impl ProxyState {
             }
         }
         Ok(Response::new(CommandResult {
-            result: Some(KillResponse { bes_drain: None }.into()),
+            result: Some(KillResponse {}.into()),
             event_log_size_bytes: None,
         }))
     }

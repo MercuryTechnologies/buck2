@@ -199,7 +199,6 @@ export const sidebars: SidebarsConfig = {
           items: [
             'users/build_observability/interactive_console',
             'users/build_observability/logging',
-            'users/build_observability/event_system',
             'users/build_observability/build_report',
             'users/build_observability/action_graph',
             isInternal() ? 'users/build_observability/observability' : null,
