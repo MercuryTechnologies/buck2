@@ -377,8 +377,8 @@ fn should_send_event_data(
                 Some(Data::TestDiscovery(..)) => true,
                 #[cfg(not(fbcode_build))]
                 Some(Data::TestResult(..)) => true,
-                // The Bazel converter holds a test run's TestResult and TestSummary until the
-                // run's per-test results arrive, and sends whatever is held at this one.
+                // The Bazel converter uses this event to report the test targets of runners that
+                // skip the TestTarget span.
                 #[cfg(not(fbcode_build))]
                 Some(Data::EndOfTestResults(..)) => true,
                 #[cfg(not(fbcode_build))]

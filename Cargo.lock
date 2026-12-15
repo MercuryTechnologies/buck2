@@ -2389,6 +2389,7 @@ dependencies = [
  "crossbeam-channel",
  "derive_more 2.1.1",
  "dupe",
+ "expect-test",
  "fbinit",
  "flate2",
  "futures 0.3.34",
