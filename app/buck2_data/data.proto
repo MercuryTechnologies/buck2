@@ -539,8 +539,6 @@ message InstantEvent {
     // What the client of the command said about itself.
     ClientSnapshot client_snapshot = 74;
 
-    TestRunReused test_run_reused = 75;
-
     DaemonEventLog daemon_event_log = 72;
 
     // A non-action external resource fetch, such as a git-backed external
@@ -1985,13 +1983,6 @@ message TestResult {
   // Wall-clock (realtime, not monotonic) time the test started, read on the
   // machine that ran it. For a remote run that clock can differ from buck2's.
   optional google.protobuf.Timestamp start_time = 11;
-  // The TestRun span of the test process whose stdout and stderr (in the span's
-  // TestRunEnd.command_report) are this result's output. Set on a result for a
-  // whole test process; unset on a result for a single test case. If this
-  // command reused the execution from an earlier command, the span is in that
-  // command's event log, and a TestRunReused event here carries the same
-  // report.
-  optional uint64 output_run_span_id = 12;
 }
 
 // At the beginning of discovery, the test orchestrator will advertise
@@ -3414,17 +3405,6 @@ message TestRunEnd {
   optional buck.host_sharing.HostSharingRequirements
       command_host_sharing_requirements = 3;
   google.protobuf.Duration timeout = 4;
-}
-
-// A run of a test that an earlier command executed and this command reused
-// instead of running the test again. The run's TestRun span is in the earlier
-// command's event log; this event records the run in this command's.
-message TestRunReused {
-  // The span id of the run's TestRun span.
-  uint64 run_span_id = 1;
-  TestSuite suite = 2;
-  // The run's report, as its TestRunEnd carried it.
-  CommandExecution command_report = 3;
 }
 
 message FileWatcherStart {

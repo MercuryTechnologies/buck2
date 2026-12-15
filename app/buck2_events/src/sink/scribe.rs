@@ -373,9 +373,6 @@ fn should_send_event_data(
                 Some(Data::TestDiscovery(..)) => true,
                 #[cfg(not(fbcode_build))]
                 Some(Data::TestResult(..)) => true,
-                // Stands in for the TestRun span of a run an earlier command executed.
-                #[cfg(not(fbcode_build))]
-                Some(Data::TestRunReused(..)) => true,
                 // The Bazel converter holds a test run's TestResult and TestSummary until the
                 // run's per-test results arrive, and sends whatever is held at this one.
                 #[cfg(not(fbcode_build))]
@@ -800,30 +797,6 @@ mod tests {
             true,
             false,
         ));
-    }
-
-    #[cfg(not(fbcode_build))]
-    #[test]
-    fn test_events_the_bazel_converter_reports_are_sent() {
-        use buck2_data::instant_event::Data;
-        for data in [
-            Data::TestResult(Default::default()),
-            Data::TestRunReused(Default::default()),
-            Data::EndOfTestResults(Default::default()),
-        ] {
-            let event = buck2_data::buck_event::Data::Instant(InstantEvent {
-                data: Some(data.clone()),
-            });
-            assert!(
-                should_send_event_data(
-                    &event,
-                    &SandcastleScheduleType::testing_empty(),
-                    true,
-                    false,
-                ),
-                "{data:?}",
-            );
-        }
     }
 
     #[test]

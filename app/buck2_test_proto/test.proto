@@ -98,12 +98,6 @@ message TestResult {
   // When the test started, by the wall clock (realtime, not monotonic) of the
   // machine it ran on, which for a remote run is not buck2's.
   google.protobuf.Duration start_time = 10; // Duration since the epoch; optional
-  // The execution whose stdout and stderr are this result's output, as the
-  // run_id of its ExecutionResult2. buck2 shows that output with the result, so
-  // `details` should not repeat it. Set this on a result for a whole test
-  // process. Leave it unset on a result for a single test case; any output the
-  // runner can attribute to the case goes in `details`.
-  optional uint64 output_run_id = 11;
 }
 
 message ReportTestResultRequest {
@@ -315,9 +309,6 @@ message ExecutionResult2 {
   ExecutionDetails execution_details = 7;
   optional uint64 max_memory_used_bytes = 8;
   optional buck.data.CommandExecution command_execution = 9;
-  // Opaque handle for this execution, for use as a TestResult's output_run_id.
-  // Unset for a listing.
-  optional uint64 run_id = 10;
 }
 
 message ExecutionDetails {

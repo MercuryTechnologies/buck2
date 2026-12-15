@@ -291,7 +291,6 @@ async fn test_results(
                 details: verdict.details,
                 max_memory_used_bytes: None,
                 start_time: verdict.start_time,
-                output_run: None,
             },
             None => TestResult {
                 target,
@@ -299,13 +298,27 @@ async fn test_results(
                 status: verdict.status,
                 msg: verdict.msg,
                 duration: Some(execution_result.execution_time),
-                details: verdict.details,
+                details: if verdict.details.is_empty() {
+                    process_output(&execution_result)
+                } else {
+                    format!(
+                        "{}\n{}",
+                        verdict.details.trim_end(),
+                        process_output(&execution_result)
+                    )
+                },
                 max_memory_used_bytes: execution_result.max_memory_used_bytes,
                 start_time: Some(execution_result.start_time),
-                output_run: execution_result.run,
             },
         })
         .collect()
+}
+
+fn process_output(execution_result: &ExecutionResult2) -> String {
+    format!(
+        "---- STDOUT ----\n{:?}\n---- STDERR ----\n{:?}\n",
+        execution_result.stdout, execution_result.stderr
+    )
 }
 
 fn get_test_result(
@@ -326,10 +339,9 @@ fn get_test_result(
         status,
         msg: None,
         duration: Some(execution_result.execution_time),
-        details: String::new(),
+        details: process_output(&execution_result),
         max_memory_used_bytes: execution_result.max_memory_used_bytes,
         start_time: Some(execution_result.start_time),
-        output_run: execution_result.run,
     }
 }
 

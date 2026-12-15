@@ -191,10 +191,9 @@ pub async fn run_internal_test(
                             status: TestStatus::TIMEOUT,
                             msg: Some("Test timed out".to_owned()),
                             duration: Some(result.execution_time),
-                            details: String::new(),
+                            details: format_execution_output(&result.stdout, &result.stderr),
                             max_memory_used_bytes: result.max_memory_used_bytes,
                             start_time: Some(result.start_time),
-                            output_run: result.run,
                         };
                         orchestrator
                             .report_test_result(test_result)
@@ -236,10 +235,9 @@ pub async fn run_internal_test(
                             exit_code
                         )),
                         duration: Some(result.execution_time),
-                        details: String::new(),
+                        details: format_execution_output(&result.stdout, &result.stderr),
                         max_memory_used_bytes: result.max_memory_used_bytes,
                         start_time: Some(result.start_time),
-                        output_run: result.run,
                     };
                     orchestrator
                         .report_test_result(test_result)
@@ -256,7 +254,6 @@ pub async fn run_internal_test(
                             details: res.details.unwrap_or_default(),
                             max_memory_used_bytes: result.max_memory_used_bytes,
                             start_time: Some(result.start_time),
-                            output_run: None,
                         };
                         orchestrator
                             .report_test_result(test_result)
@@ -275,7 +272,6 @@ pub async fn run_internal_test(
                     details: String::new(),
                     max_memory_used_bytes: None,
                     start_time: None,
-                    output_run: None,
                 };
                 orchestrator
                     .report_test_result(test_result)
@@ -292,7 +288,6 @@ pub async fn run_internal_test(
                     details: String::new(),
                     max_memory_used_bytes: None,
                     start_time: None,
-                    output_run: None,
                 };
                 orchestrator
                     .report_test_result(test_result)
@@ -325,6 +320,19 @@ fn build_env_from_spec(spec: &ExternalRunnerSpec) -> BuckFixedSortedMap<String, 
     .collect()
 }
 
+fn format_execution_output(stdout: &ExecutionStream, stderr: &ExecutionStream) -> String {
+    let stdout_str = match stdout {
+        ExecutionStream::Inline(bytes) => String::from_utf8_lossy(bytes),
+    };
+    let stderr_str = match stderr {
+        ExecutionStream::Inline(bytes) => String::from_utf8_lossy(bytes),
+    };
+    format!(
+        "---- STDOUT ----\n{}\n---- STDERR ----\n{}\n",
+        stdout_str, stderr_str
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use buck2_core::cells::name::CellName;
@@ -332,6 +340,7 @@ mod tests {
     use buck2_core::provider::label::ProvidersLabel;
     use buck2_fs::paths::forward_rel_path::ForwardRelativePathBuf;
     use buck2_test_api::data::ConfiguredTarget;
+    use buck2_test_api::data::ExecutionStream;
     use buck2_test_api::data::ExternalRunnerSpec;
     use buck2_test_api::data::ExternalRunnerSpecValue;
     use buck2_test_api::data::testing::ConfiguredTargetHandleExt;
@@ -400,5 +409,24 @@ mod tests {
         let env = build_env_from_spec(&spec);
         assert!(env.contains_key("BAZ"));
         assert!(env.contains_key("FOO"));
+    }
+
+    #[test]
+    fn test_format_execution_output() {
+        let stdout = ExecutionStream::Inline(b"hello".to_vec());
+        let stderr = ExecutionStream::Inline(b"world".to_vec());
+        let output = format_execution_output(&stdout, &stderr);
+        assert!(output.contains("hello"));
+        assert!(output.contains("world"));
+        assert!(output.contains("STDOUT"));
+        assert!(output.contains("STDERR"));
+    }
+
+    #[test]
+    fn test_format_execution_output_empty() {
+        let stdout = ExecutionStream::Inline(vec![]);
+        let stderr = ExecutionStream::Inline(vec![]);
+        let output = format_execution_output(&stdout, &stderr);
+        assert_eq!(output, "---- STDOUT ----\n\n---- STDERR ----\n\n");
     }
 }
