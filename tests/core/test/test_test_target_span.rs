@@ -237,3 +237,17 @@ async fn test_open_source_runner_target_span(buck: &mut Buck) -> anyhow::Result<
     );
     Ok(())
 }
+
+/// A second `buck2 test` on the same daemon runs the failing case again and reuses the passing
+/// case's run and the listing from the first command. The reused run still has a span in the
+/// second command's event log; the reused listing is only counted.
+#[buck_test]
+async fn test_run_reused_from_an_earlier_command(buck: &Buck) -> anyhow::Result<()> {
+    buck.test(&[":internal"]).await.expect_failure();
+    buck.test(&[":internal"]).await.expect_failure();
+    golden(
+        &test_event_tree(buck).await?,
+        "fixtures/internal_runner_reused.golden.txt",
+    );
+    Ok(())
+}
