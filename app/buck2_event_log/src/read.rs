@@ -90,6 +90,40 @@ fn tolerant_of_truncation<T>(
     })
 }
 
+/// Whether this build of Buck2 knows what `event` is. A log written by a newer Buck2 can hold
+/// events that it doesn't: prost decodes a `oneof` variant it doesn't know as `None`.
+fn is_known_event(event: &buck2_data::BuckEvent) -> bool {
+    use buck2_data::buck_event::Data;
+
+    match &event.data {
+        None => false,
+        Some(Data::SpanStart(start)) => start.data.is_some(),
+        Some(Data::SpanEnd(end)) => end.data.is_some(),
+        Some(Data::Instant(instant)) => instant.data.is_some(),
+        Some(Data::Record(record)) => record.data.is_some(),
+    }
+}
+
+/// Drop the events that this build of Buck2 doesn't know, so that every reader of a log can read
+/// logs from newer Buck2s.
+fn without_unknown_events(
+    stream: impl Stream<Item = buck2_error::Result<StreamValue>>,
+) -> impl Stream<Item = buck2_error::Result<StreamValue>> {
+    stream.try_filter(|value| {
+        let keep = match value {
+            StreamValue::Event(event) => {
+                let known = is_known_event(event);
+                if !known {
+                    tracing::debug!("Skipping an event this Buck2 doesn't know: {event:?}");
+                }
+                known
+            }
+            StreamValue::Result(_) | StreamValue::PartialResult(_) => true,
+        };
+        futures::future::ready(keep)
+    })
+}
+
 pub struct ReaderStats {
     compressed_bytes: AtomicUsize,
     decompressed_bytes: AtomicUsize,
@@ -333,10 +367,11 @@ impl EventLogPathBuf {
         Invocation,
         impl Stream<Item = buck2_error::Result<StreamValue>> + use<'a>,
     )> {
-        match self.encoding.mode {
+        let (invocation, events) = match self.encoding.mode {
             LogMode::Json => self.unpack_stream_json(stats, tail).await,
             LogMode::Protobuf => self.unpack_stream_protobuf(stats, tail).await,
-        }
+        }?;
+        Ok((invocation, without_unknown_events(events)))
     }
 
     /// Read the invocation line then the event stream.
@@ -567,6 +602,68 @@ mod tests {
             decoded, records,
             "the frames are the records after the invocation, in file order"
         );
+    }
+
+    #[tokio::test]
+    async fn unpack_stream_skips_events_this_buck2_does_not_know() {
+        const TRACE_ID: &str = "7b797fa8-62f1-4123-85f9-875cd74b0a63";
+        let event = |span_id, data| buck2_data::BuckEvent {
+            timestamp: Some(SystemTime::UNIX_EPOCH.into()),
+            trace_id: TRACE_ID.to_owned(),
+            span_id,
+            data: Some(data),
+            ..Default::default()
+        };
+        let known = event(
+            0,
+            buck2_data::InstantEvent {
+                data: Some(buck2_data::TagEvent::default().into()),
+            }
+            .into(),
+        );
+        // prost decodes a `oneof` variant that it doesn't know, from a newer Buck2, as `None`.
+        let unknown_instant = event(0, buck2_data::InstantEvent { data: None }.into());
+        let unknown_span_start = event(1, SpanStartEvent { data: None }.into());
+        let unknown_kind = buck2_data::BuckEvent {
+            data: None,
+            ..known.clone()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let invocation = buck2_data::Invocation {
+            trace_id: Some(TRACE_ID.to_owned()),
+            ..Default::default()
+        };
+        let mut body = invocation.encode_length_delimited_to_vec();
+        for event in [
+            &unknown_instant,
+            &known,
+            &unknown_span_start,
+            &unknown_kind,
+            &known,
+        ] {
+            let progress = CommandProgress {
+                progress: Some(command_progress::Progress::Event(Box::new(event.clone()))),
+            };
+            body.extend(progress.encode_length_delimited_to_vec());
+        }
+        let path = dir.path().join("log.pb");
+        tokio::fs::write(&path, body).await.unwrap();
+        let log = EventLogPathBuf {
+            path: AbsPathBuf::try_from(path).unwrap(),
+            encoding: Encoding::PROTO,
+        };
+
+        let (_invocation, events) = log.unpack_stream().await.unwrap();
+        let events: Vec<_> = events
+            .map_ok(|value| match value {
+                StreamValue::Event(event) => *event,
+                _ => panic!("the log holds only events"),
+            })
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(events, vec![known.clone(), known]);
     }
 
     #[tokio::test]
