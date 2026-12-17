@@ -345,6 +345,14 @@ fn main() -> io::Result<()> {
             "#[serde(rename = \"hashing_duration_us\", with = \"::buck2_proto_serde::serialize_duration_as_micros\")]",
         )
         .field_attribute(
+            "buck.data.TestTargetEnd.execution_time",
+            "#[serde(rename = \"execution_time_us\", with = \"::buck2_proto_serde::serialize_duration_as_micros\")]",
+        )
+        .field_attribute(
+            "buck.data.TestTargetEnd.queue_duration",
+            "#[serde(rename = \"queue_duration_us\", with = \"::buck2_proto_serde::serialize_duration_as_micros\")]",
+        )
+        .field_attribute(
             "buck.data.CommandExecutionMetadata.queue_duration",
             "#[serde(rename = \"queue_duration_us\", with = \"::buck2_proto_serde::serialize_duration_as_micros\")]",
         )
@@ -356,6 +364,7 @@ fn main() -> io::Result<()> {
         .boxed("SpanEndEvent.data.dep_file_upload")
         .boxed("SpanEndEvent.data.test_discovery")
         .boxed("SpanEndEvent.data.test_run")
+        .boxed("SpanEndEvent.data.test_target")
         .boxed("CommandEnd.data.clean")
         .boxed("InstantEvent.data.action_error")
         .boxed("InstantEvent.data.clean_stale_result")

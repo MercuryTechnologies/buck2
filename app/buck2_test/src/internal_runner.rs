@@ -22,6 +22,7 @@ use buck2_error::BuckErrorContext;
 use buck2_hash::BuckFixedSortedMap;
 use buck2_test_api::data::ArgValue;
 use buck2_test_api::data::ArgValueContent;
+use buck2_test_api::data::EventLogOutput;
 use buck2_test_api::data::ExecuteResponse;
 use buck2_test_api::data::ExecutionStatus;
 use buck2_test_api::data::ExecutionStream;
@@ -45,6 +46,20 @@ use host_sharing::HostSharingRequirements;
 /// 4. Execute each discovered test individually
 /// 5. Report each test result
 pub async fn run_internal_test(
+    orchestrator: &dyn TestOrchestrator,
+    spec: ExternalRunnerSpec,
+    listing_spec: ExternalRunnerSpec,
+    provider: &OwnedInternalRunnerTestInfo,
+    timeout: Duration,
+) -> buck2_error::Result<()> {
+    let target_handle = spec.target.handle;
+    orchestrator.test_target_started(target_handle).await?;
+    let result = run_internal_test_inner(orchestrator, spec, listing_spec, provider, timeout).await;
+    let finished = orchestrator.test_target_finished(target_handle).await;
+    result.and(finished)
+}
+
+async fn run_internal_test_inner(
     orchestrator: &dyn TestOrchestrator,
     spec: ExternalRunnerSpec,
     listing_spec: ExternalRunnerSpec,
@@ -89,6 +104,7 @@ pub async fn run_internal_test(
             None,
             required_local_resources.clone(),
             false,
+            EventLogOutput::Reduced,
             None,
         )
         .await
@@ -171,6 +187,8 @@ pub async fn run_internal_test(
                     None,
                     required_local_resources.clone(),
                     false,
+                    // The internal runner relies on buck2 to keep test output.
+                    EventLogOutput::Full,
                     None,
                 )
                 .await;
@@ -193,6 +211,7 @@ pub async fn run_internal_test(
                             duration: Some(result.execution_time),
                             details: format_execution_output(&result.stdout, &result.stderr),
                             max_memory_used_bytes: result.max_memory_used_bytes,
+                            start_time: Some(result.start_time),
                         };
                         orchestrator
                             .report_test_result(test_result)
@@ -236,6 +255,7 @@ pub async fn run_internal_test(
                         duration: Some(result.execution_time),
                         details: format_execution_output(&result.stdout, &result.stderr),
                         max_memory_used_bytes: result.max_memory_used_bytes,
+                        start_time: Some(result.start_time),
                     };
                     orchestrator
                         .report_test_result(test_result)
@@ -251,6 +271,7 @@ pub async fn run_internal_test(
                             duration: res.duration,
                             details: res.details.unwrap_or_default(),
                             max_memory_used_bytes: result.max_memory_used_bytes,
+                            start_time: Some(result.start_time),
                         };
                         orchestrator
                             .report_test_result(test_result)
@@ -268,6 +289,7 @@ pub async fn run_internal_test(
                     duration: None,
                     details: String::new(),
                     max_memory_used_bytes: None,
+                    start_time: None,
                 };
                 orchestrator
                     .report_test_result(test_result)
@@ -283,6 +305,7 @@ pub async fn run_internal_test(
                     duration: None,
                     details: String::new(),
                     max_memory_used_bytes: None,
+                    start_time: None,
                 };
                 orchestrator
                     .report_test_result(test_result)

@@ -34,8 +34,16 @@ const SPAN_ERROR: &str = "contains non-space whitespace";
 
 /// Runs `buck2 test` and returns its exit code and stderr, without failing.
 async fn run_test(buck: &Buck, console: &str, target: &str) -> (i32, String) {
+    // `--test-output=all`: under the default, `errors`, the console leaves out the skipped
+    // test's result line, which is the line `tab` is here to show.
     match buck
-        .test(&["--console", console, &format!(":{target}")])
+        .test(&[
+            "--console",
+            console,
+            "--test-output",
+            "all",
+            &format!(":{target}"),
+        ])
         .await
     {
         Ok(result) => (0, result.stderr),

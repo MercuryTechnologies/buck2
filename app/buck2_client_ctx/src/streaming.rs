@@ -59,6 +59,8 @@ use crate::subscribers::subscriber::EventSubscriber;
 use crate::subscribers::superconsole::timekeeper::RealtimeClock;
 use crate::subscribers::superconsole::timekeeper::Timekeeper;
 use crate::subscribers::test_id_writer::TestIdWriter;
+use crate::subscribers::test_output_filter::TestOutputMode;
+use crate::subscribers::test_output_filter::filter_console;
 
 const HEALTH_CHECK_CHANNEL_SIZE: usize = 100;
 
@@ -115,7 +117,10 @@ fn update_events_ctx<T: StreamingCommand>(
         health_check_display_reports_receiver,
         bes_results_url,
     );
-    subscribers.push(console_subscriber);
+    subscribers.push(filter_console(
+        console_subscriber,
+        cmd.console_test_output(),
+    ));
     events_ctx.used_superconsole = used_superconsole;
 
     if let Some(paths) = paths {
@@ -240,6 +245,12 @@ pub trait StreamingCommand: Sized + Send + Sync {
     /// Path to write test session ID. Currently only for TestCommand.
     fn write_test_id(&self) -> &Option<PathArg> {
         &None
+    }
+
+    /// Which test results the console shows. Currently only for TestCommand; the event log
+    /// records every result whatever this says.
+    fn console_test_output(&self) -> TestOutputMode {
+        TestOutputMode::All
     }
 }
 

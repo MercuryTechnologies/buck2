@@ -146,6 +146,7 @@ use buck2_settings::InvocationBuckSettings;
 use buck2_settings::dice::SetInvocationBuckSettings;
 use buck2_settings::telemetry::observe_settings;
 use buck2_test::local_resource_registry::InitLocalResourceRegistry;
+use buck2_test::target_spans::InitTestTargetSpans;
 use buck2_util::arc_str::ArcS;
 use buck2_util::early_command_timing::EarlyCommandTimingBuilder;
 use buck2_util::early_command_timing::FILE_WATCHER_WAIT;
@@ -1294,6 +1295,7 @@ impl DiceCommandUpdater<'_, '_> {
         );
         data.set_critical_path_backend(critical_path_backend);
         data.init_local_resource_registry();
+        data.init_test_target_spans();
         data.init_bxl_streaming_tracker();
         initialize_read_dir_cache(&mut data);
         data.spawner = self.cmd_ctx.base_context.daemon.spawner.dupe();

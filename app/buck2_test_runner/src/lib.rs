@@ -12,6 +12,7 @@ mod config;
 mod executor;
 mod runner;
 mod service;
+mod test_results_output;
 pub mod tcp;
 
 #[cfg(unix)]

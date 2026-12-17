@@ -95,6 +95,9 @@ message TestResult {
   google.protobuf.Duration duration = 7; // Optional
   string details = 8; // Required
   optional uint64 max_memory_used_bytes = 9;
+  // When the test started, by the wall clock (realtime, not monotonic) of the
+  // machine it ran on, which for a remote run is not buck2's.
+  google.protobuf.Duration start_time = 10; // Duration since the epoch; optional
 }
 
 message ReportTestResultRequest {
@@ -185,6 +188,13 @@ message ExecuteRequest2 {
   ExecutorConfigOverride executor_override = 9;
   repeated LocalResourceType required_local_resources = 10;
   bool disable_test_execution_caching = 11;
+  // When true, buck2 records the run's stdout and stderr on its TestRun span.
+  // When unset/false, buck2 never records stderr, and only records stdout if
+  // the command didn't succeed. Listings ignore this field.
+  //
+  // This should be true for runners that don't manage test run logging and
+  // reporting internally (like the built-in OSS test runner; unlike TPX).
+  bool keep_output_in_event_log = 13;
   // When the command waits for local permits, it goes behind waiting commands
   // with a smaller value (ties keep arrival order). Commands without a priority
   // — including local build/link actions, cacheable listings, and tests missing
@@ -356,6 +366,14 @@ message AttachInfoMessageRequest {
   string message = 1;
 }
 
+message TestTargetStartedRequest {
+  ConfiguredTargetHandle target = 1;
+}
+
+message TestTargetFinishedRequest {
+  ConfiguredTargetHandle target = 1;
+}
+
 message UploadFileToCasRequest {
   // Absolute path to the local file to upload to CAS.
   string local_path = 1;
@@ -383,6 +401,10 @@ service TestOrchestrator {
   rpc PrepareForLocalExecution(PrepareForLocalExecutionRequest)
       returns (PrepareForLocalExecutionResponse);
   rpc AttachInfoMessage(AttachInfoMessageRequest) returns (Empty);
+  // TestTargetStarted and TestTargetFinished create TestTarget spans tracking
+  // the work on a single test target. Optional to use.
+  rpc TestTargetStarted(TestTargetStartedRequest) returns (Empty);
+  rpc TestTargetFinished(TestTargetFinishedRequest) returns (Empty);
   rpc UploadFileToCas(UploadFileToCasRequest) returns (UploadFileToCasResponse);
 }
 

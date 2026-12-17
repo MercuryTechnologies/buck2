@@ -1,0 +1,5 @@
+load(":rules.bzl", "external_runner_test", "internal_runner_test")
+
+internal_runner_test(name = "internal")
+
+external_runner_test(name = "external")

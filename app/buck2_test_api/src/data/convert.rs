@@ -38,6 +38,7 @@ use crate::data::ConfiguredTarget;
 use crate::data::ConfiguredTargetHandle;
 use crate::data::DeclaredOutput;
 use crate::data::EnvHandle;
+use crate::data::EventLogOutput;
 use crate::data::ExecuteRequest2;
 use crate::data::ExecutionResult2;
 use crate::data::ExecutionStatus;
@@ -398,12 +399,22 @@ impl TryFrom<buck2_test_proto::TestResult> for TestResult {
             duration,
             details,
             max_memory_used_bytes,
+            start_time,
         } = s;
 
         let duration = duration
             .map(convert::to_std_duration)
             .transpose()
             .buck_error_context("For `duration`")?;
+        let start_time = start_time
+            .map(|t| {
+                let since_epoch = convert::to_std_duration(t)?;
+                SystemTime::UNIX_EPOCH
+                    .checked_add(since_epoch)
+                    .internal_error("`start_time` out of range")
+            })
+            .transpose()
+            .buck_error_context("For `start_time`")?;
 
         Ok(Self {
             target: target
@@ -416,6 +427,7 @@ impl TryFrom<buck2_test_proto::TestResult> for TestResult {
             duration,
             max_memory_used_bytes,
             details,
+            start_time,
         })
     }
 }
@@ -441,6 +453,14 @@ impl TryInto<buck2_test_proto::TestResult> for TestResult {
             msg: self.msg.map(|msg| OptionalMsg { msg }),
             duration: self.duration.map(|d| d.try_into()).transpose()?,
             max_memory_used_bytes: self.max_memory_used_bytes,
+            start_time: self
+                .start_time
+                .map(|t| {
+                    t.duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .try_into()
+                })
+                .transpose()?,
         })
     }
 }
@@ -729,6 +749,7 @@ impl TryFrom<buck2_test_proto::ExecuteRequest2> for ExecuteRequest2 {
             executor_override,
             required_local_resources,
             disable_test_execution_caching,
+            keep_output_in_event_log,
             local_priority,
         } = s;
 
@@ -762,6 +783,11 @@ impl TryFrom<buck2_test_proto::ExecuteRequest2> for ExecuteRequest2 {
             executor_override,
             required_local_resources,
             disable_test_execution_caching,
+            event_log_output: if keep_output_in_event_log {
+                EventLogOutput::Full
+            } else {
+                EventLogOutput::Reduced
+            },
             local_priority,
         })
     }
@@ -792,6 +818,10 @@ impl TryInto<buck2_test_proto::ExecuteRequest2> for ExecuteRequest2 {
                 .map(|r| r.into())
                 .collect::<Vec<_>>(),
             disable_test_execution_caching: self.disable_test_execution_caching,
+            keep_output_in_event_log: match self.event_log_output {
+                EventLogOutput::Full => true,
+                EventLogOutput::Reduced => false,
+            },
             local_priority: self.local_priority,
         })
     }
@@ -1380,6 +1410,7 @@ mod tests {
             }),
             required_local_resources: RequiredLocalResources { resources: vec![] },
             disable_test_execution_caching: true,
+            event_log_output: EventLogOutput::Full,
             local_priority: Some(7),
         };
         assert_roundtrips::<buck2_test_proto::ExecuteRequest2, ExecuteRequest2>(&request);

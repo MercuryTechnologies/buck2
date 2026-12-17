@@ -24,6 +24,7 @@ use crate::data::ArgValue;
 use crate::data::CasDigest;
 use crate::data::ConfiguredTargetHandle;
 use crate::data::DeclaredOutput;
+use crate::data::EventLogOutput;
 use crate::data::ExecuteResponse;
 use crate::data::ExecutorConfigOverride;
 use crate::data::ExternalRunnerSpec;
@@ -74,6 +75,8 @@ pub trait TestOrchestrator: Send + Sync {
         // When true, disables test execution cache lookups even if the test rule
         // supports it.
         disable_test_execution_caching: bool,
+        // How much of a test run's output the event log records.
+        event_log_output: EventLogOutput,
         // When the command waits for local permits, it goes behind waiting commands with a
         // smaller value (ties keep arrival order). `None` bypasses the priority gate, so
         // commands without a priority (including local build/link actions, cacheable listings,
@@ -113,6 +116,24 @@ pub trait TestOrchestrator: Send + Sync {
         pre_create_dirs: Vec<DeclaredOutput>,
         required_local_resources: RequiredLocalResources,
     ) -> buck2_error::Result<PrepareForLocalExecutionResult>;
+
+    /// Call this when the runner has started work on `target` to record per-test-target
+    /// statistics. Runners using this should call `test_target_finished` when done with a
+    /// target.
+    async fn test_target_started(
+        &self,
+        _target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        Ok(())
+    }
+
+    /// Call this when the runner has finished work on `target`.
+    async fn test_target_finished(
+        &self,
+        _target: ConfiguredTargetHandle,
+    ) -> buck2_error::Result<()> {
+        Ok(())
+    }
 
     /// attach a message containing information that the executor wants to be surfaced
     /// to the user

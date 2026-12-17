@@ -125,6 +125,18 @@ impl EventDispatcher {
         self.event_with_span_id(instant, None, current_span());
     }
 
+    /// Like [`Self::instant_event`], but parents the event under `parent` when it is `Some`.
+    pub fn instant_event_with_parent<E: Into<buck2_data::instant_event::Data>>(
+        &self,
+        data: E,
+        parent: Option<SpanId>,
+    ) {
+        let instant = buck2_data::InstantEvent {
+            data: Some(data.into()),
+        };
+        self.event_with_span_id(instant, None, parent.or_else(current_span));
+    }
+
     pub fn console_message(&self, message: String) {
         self.instant_event(buck2_data::ConsoleMessage { message })
     }
@@ -212,6 +224,14 @@ impl EventDispatcher {
         Start: Into<span_start_event::Data>,
     {
         Span::start(self.dupe(), start)
+    }
+
+    /// Like [`Self::create_span`], but parents the span under `parent` when it is `Some`.
+    pub fn create_span_with_parent<Start>(&self, start: Start, parent: Option<SpanId>) -> Span
+    where
+        Start: Into<span_start_event::Data>,
+    {
+        Span::start_impl(self.dupe(), start, parent.or_else(current_span))
     }
 
     /// Returns the traceid for this event dispatcher.
@@ -367,6 +387,10 @@ impl Span {
             sent: false,
             recorded: false,
         }
+    }
+
+    pub fn span_id(&self) -> SpanId {
+        self.span_id
     }
 
     pub fn end<D>(mut self, data: D)
@@ -936,6 +960,42 @@ mod tests {
         assert_eq!(
             enter_bottom.parent_id.unwrap(),
             enter_middle.span_id.unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_parent_wins_over_the_current_span() {
+        let (dispatcher, mut source, _) = create_dispatcher();
+        let (start, end) = create_start_end_events();
+
+        let elsewhere = dispatcher.create_span(start.clone());
+        let parent = Some(elsewhere.span_id());
+        // Emitted inside `current`, which is not the parent asked for.
+        let current = dispatcher.span(start.clone(), || {
+            let current = current_span();
+            dispatcher
+                .create_span_with_parent(start.clone(), parent)
+                .end(end.clone());
+            dispatcher.instant_event_with_parent(buck2_data::ConsoleMessage::default(), parent);
+            dispatcher
+                .create_span_with_parent(start.clone(), None)
+                .end(end.clone());
+            dispatcher.instant_event_with_parent(buck2_data::ConsoleMessage::default(), None);
+            (current, end.clone())
+        });
+        elsewhere.end(end);
+
+        let mut parents = Vec::new();
+        while let Some(event) = source.try_receive() {
+            parents.push(event.unpack_buck().unwrap().parent_id);
+        }
+        // Start of `elsewhere` and of `current`, then: span start, span end and instant under
+        // the explicit parent; the same three under the current span; the two span ends.
+        assert_eq!(
+            parents,
+            [
+                None, None, parent, parent, parent, current, current, current, None, None
+            ]
         );
     }
 

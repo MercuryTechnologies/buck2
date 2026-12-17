@@ -20,6 +20,7 @@ pub(crate) mod local_resource_setup;
 pub mod orchestrator;
 pub(crate) mod remote_storage;
 pub mod session;
+pub mod target_spans;
 pub(crate) mod tcp;
 pub mod translations;
 #[cfg(unix)]
