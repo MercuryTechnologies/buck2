@@ -528,6 +528,10 @@ pub struct Buck2OssReConfiguration {
     pub max_total_batch_size: Option<usize>,
     /// Minimum blob size for remote cache compression.
     pub remote_cache_compression_threshold: Option<usize>,
+    /// Time in seconds an operation may stay QUEUED before its action's Execute is sent again,
+    /// beside the first, with the period doubling for each re-Execute. 0 turns it off; unset is
+    /// 900.
+    pub queued_operation_timeout_secs: Option<u64>,
     /// Maximum number of concurrent upload requests for each action.
     pub max_concurrent_uploads_per_action: Option<usize>,
     /// Maximum number of digests to ask about in a single
@@ -552,6 +556,14 @@ pub struct Buck2OssReConfiguration {
     pub max_connections: Option<usize>,
     /// Maximum concurrent streams per connection.
     pub max_concurrency_per_connection: Option<usize>,
+    /// Time in seconds a claimed operation may go without a new message on its stream before the
+    /// action is executed once more, as an Action the server neither merges nor caches. A second
+    /// such stall fails the action. 0 turns it off; unset is 600.
+    pub stalled_operation_timeout_secs: Option<u64>,
+    /// Time in seconds an Execute may wait for its response headers, which the server sends with
+    /// its first Operation, before it is sent again on a new connection, within the execution
+    /// retries. 0 turns it off; unset is 60.
+    pub execute_response_timeout_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Allocative)]
@@ -665,6 +677,10 @@ impl Buck2OssReConfiguration {
                 section: BUCK2_RE_CLIENT_CFG_SECTION,
                 property: "remote_cache_compression_threshold",
             })?,
+            queued_operation_timeout_secs: legacy_config.parse(BuckconfigKeyRef {
+                section: BUCK2_RE_CLIENT_CFG_SECTION,
+                property: "queued_operation_timeout_secs",
+            })?,
             max_concurrent_uploads_per_action: legacy_config.parse(BuckconfigKeyRef {
                 section: BUCK2_RE_CLIENT_CFG_SECTION,
                 property: "max_concurrent_uploads_per_action",
@@ -704,6 +720,14 @@ impl Buck2OssReConfiguration {
             max_concurrency_per_connection: legacy_config.parse(BuckconfigKeyRef {
                 section: BUCK2_RE_CLIENT_CFG_SECTION,
                 property: "max_concurrency_per_connection",
+            })?,
+            stalled_operation_timeout_secs: legacy_config.parse(BuckconfigKeyRef {
+                section: BUCK2_RE_CLIENT_CFG_SECTION,
+                property: "stalled_operation_timeout_secs",
+            })?,
+            execute_response_timeout_secs: legacy_config.parse(BuckconfigKeyRef {
+                section: BUCK2_RE_CLIENT_CFG_SECTION,
+                property: "execute_response_timeout_secs",
             })?,
         })
     }
