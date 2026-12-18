@@ -38,7 +38,12 @@ http_archive(
     name = "musl-src",
     sha256 = "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4",
     strip_prefix = "musl-1.2.5",
-    urls = ["https://musl.libc.org/releases/musl-1.2.5.tar.gz"],
+    # Debian's copy of the musl 1.2.5 release tarball,
+    # https://musl.libc.org/releases/musl-1.2.5.tar.gz. The sha256 pins the
+    # bytes, so the host is trusted for speed only. http_archive takes one URL
+    # and tries no other, and musl.libc.org timed out connecting on 4 of 5
+    # fetches on 2026-12-18.
+    urls = ["https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz"],
 )
 
 genrule(
