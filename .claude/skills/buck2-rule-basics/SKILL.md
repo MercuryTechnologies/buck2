@@ -239,7 +239,7 @@ uppercase(name = "hello")
 
 ```bash
 buck2 build :hello
-# Expected: SUCCESS with warning "target does not have any outputs"
+# Expected: SUCCESS; the "does not have any outputs" note is at debug level (-v 3 or the log)
 ```
 
 **Key concepts to explain AFTER successful build:**
