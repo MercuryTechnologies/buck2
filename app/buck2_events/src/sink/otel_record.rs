@@ -62,6 +62,9 @@ use opentelemetry_semantic_conventions::attribute::VCS_REF_HEAD_REVISION;
 /// Accumulates OTLP attributes while keeping each field mapping to a single readable line. The
 /// helpers centralise the `Option`/unit/empty-skipping conventions so the mapping below reads as a
 /// flat list of "field -> key" decisions.
+/// The most entries a string-list attribute exports; its full length goes to `<key>.count`.
+const LIST_SAMPLE: usize = 20;
+
 #[derive(Default)]
 struct Attrs {
     attrs: Vec<KeyValue>,
@@ -173,35 +176,56 @@ impl Attrs {
         }
     }
 
-    /// A repeated scalar field as a single homogeneous string array. Skipped when empty (an empty
-    /// array carries no information and just adds a column).
+    /// A repeated scalar field as a string array of at most [`LIST_SAMPLE`] entries, with the full
+    /// length under `<key>.count`. Skipped when empty (an empty array carries no information and
+    /// just adds a column).
     fn strings<I, S>(&mut self, key: impl Into<Key>, vs: I)
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let vs: Vec<StringValue> = vs
-            .into_iter()
-            .map(|s| StringValue::from(s.into()))
-            .collect();
-        if !vs.is_empty() {
-            self.push(key, Value::Array(Array::String(vs)));
+        let key = key.into();
+        if let Some(sample) = self.sampled(&key, vs) {
+            self.push(key, sample);
         }
     }
 
-    /// As [`Attrs::strings`], but emitted under a verbatim semantic-convention key.
+    /// As [`Attrs::strings`], but emitted under a verbatim semantic-convention key. The count stays
+    /// under the `buck2.` namespace, since the convention defines no such key.
     fn strings_std<I, S>(&mut self, key: impl Into<Key>, vs: I)
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let vs: Vec<StringValue> = vs
-            .into_iter()
-            .map(|s| StringValue::from(s.into()))
-            .collect();
-        if !vs.is_empty() {
-            self.push_std(key, Value::Array(Array::String(vs)));
+        let key = key.into();
+        if let Some(sample) = self.sampled(&key, vs) {
+            self.push_std(key, sample);
         }
+    }
+
+    /// Push `<key>.count` and return the first [`LIST_SAMPLE`] entries, or `None` for an empty list.
+    ///
+    /// A list here can be the whole target set of a command (its argv, its parsed target patterns,
+    /// its unresolved patterns), and exporting it in full put several copies of a 100,000-label set
+    /// on one span, past the 1 MB a Honeycomb event may be, so the span was dropped downstream.
+    fn sampled<I, S>(&mut self, key: &Key, vs: I) -> Option<Value>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut count = 0usize;
+        let mut sample: Vec<StringValue> = Vec::new();
+        for v in vs {
+            if sample.len() < LIST_SAMPLE {
+                sample.push(StringValue::from(v.into()));
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        self.int(format!("{}.count", key.as_str()), count);
+        Some(Value::Array(Array::String(sample)))
     }
 
     /// A repeated bool field as a single homogeneous bool array. Skipped when empty.
@@ -1550,6 +1574,90 @@ mod tests {
             seconds: 0,
             nanos: ms * 1_000_000,
         }
+    }
+
+    /// An estimate of the attributes' OTLP protobuf size: each key and string value with a few
+    /// bytes of framing, and ten bytes for any other value.
+    fn encoded_len(attrs: &[KeyValue]) -> usize {
+        attrs
+            .iter()
+            .map(|kv| {
+                let value = match &kv.value {
+                    Value::String(s) => s.as_str().len() + 4,
+                    Value::Array(Array::String(v)) => {
+                        v.iter().map(|s| s.as_str().len() + 6).sum::<usize>() + 4
+                    }
+                    _ => 10,
+                };
+                kv.key.as_str().len() + 6 + value
+            })
+            .sum()
+    }
+
+    fn record_with_labels(labels: &[String]) -> buck2_data::InvocationRecord {
+        let mut cli_args = vec!["buck2".to_owned(), "test".to_owned()];
+        cli_args.extend(labels.iter().cloned());
+        buck2_data::InvocationRecord {
+            cli_args,
+            parsed_target_patterns: Some(buck2_data::ParsedTargetPatterns {
+                target_patterns: labels
+                    .iter()
+                    .map(|value| buck2_data::TargetPattern {
+                        value: value.clone(),
+                    })
+                    .collect(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_large_target_list_exports_its_count_and_a_sample() {
+        let labels: Vec<String> = (0..100_000)
+            .map(|i| format!("mwb//src/Mercury/Package{i}:spec.Package{i}Spec"))
+            .collect();
+        let attrs = invocation_record_attributes(&record_with_labels(&labels));
+
+        assert_eq!(int(&attrs, "buck2.parsed_target_patterns.count"), Some(100_000));
+        let sample = strings(&attrs, "buck2.parsed_target_patterns").unwrap();
+        assert_eq!(sample, labels[..LIST_SAMPLE].to_vec());
+
+        assert_eq!(int(&attrs, "buck2.process.command_args.count"), Some(100_002));
+        let argv = strings(&attrs, "process.command_args").unwrap();
+        assert_eq!(argv.len(), LIST_SAMPLE);
+        assert_eq!(argv[..2], ["buck2".to_owned(), "test".to_owned()]);
+
+        let size = encoded_len(&attrs);
+        assert!(size < 100_000, "encoded attributes are {size} bytes");
+    }
+
+    #[test]
+    fn a_short_list_is_exported_whole() {
+        let labels = vec!["root//:a".to_owned(), "root//:b".to_owned()];
+        let attrs = invocation_record_attributes(&record_with_labels(&labels));
+        assert_eq!(strings(&attrs, "buck2.parsed_target_patterns"), Some(labels));
+        assert_eq!(int(&attrs, "buck2.parsed_target_patterns.count"), Some(2));
+    }
+
+    /// Prints the encoded size, capped and uncapped, for the labels in `$BUCK2_OTEL_LABELS_FILE`
+    /// (one per line). Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn print_encoded_size_for_a_label_file() {
+        let path = std::env::var("BUCK2_OTEL_LABELS_FILE").unwrap();
+        let labels: Vec<String> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let attrs = invocation_record_attributes(&record_with_labels(&labels));
+        let label_bytes: usize = labels.iter().map(|l| l.len() + 6).sum();
+        println!(
+            "labels={} capped_bytes={} uncapped_bytes={}",
+            labels.len(),
+            encoded_len(&attrs),
+            encoded_len(&attrs) + 2 * label_bytes
+        );
     }
 
     #[test]
