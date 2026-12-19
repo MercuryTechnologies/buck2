@@ -1478,6 +1478,7 @@ pub(crate) fn critical_path_step_attributes(
         Some(Entry::Waiting(waiting)) => ("waiting", waiting.category.clone()),
         Some(Entry::PageIn(page_in)) => ("page_in", Some(page_in.key_type.clone())),
         Some(Entry::EnsureTransitiveSetProjection(_)) => ("transitive_set_projection", None),
+        Some(Entry::AnalysisQuery(query)) => ("analysis_query", Some(query.query.clone())),
         None => ("unknown", None),
     };
     a.string("step.kind", kind);
