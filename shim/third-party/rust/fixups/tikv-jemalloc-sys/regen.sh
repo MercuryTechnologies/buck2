@@ -8,8 +8,8 @@
 #
 #   shim/third-party/rust/fixups/tikv-jemalloc-sys/regen.sh
 #
-# Every input is a buck2 target built on remote execution, through
-# .buckconfig.namespace unless BUCK2_CONFIG gives other config arguments
+# Every input is a buck2 target, built through
+# .buckconfig.local-musl unless BUCK2_CONFIG gives other config arguments
 # (word-split: "--config-file <file> -c <section.key=value>"), and the Rust
 # toolchain of each target is materialised locally. BUCK2 names the buck2
 # to run (default: buck2 on PATH); make, sed and sh must exist here.
@@ -51,8 +51,8 @@ for arch in x86_64 aarch64; do
     esac
 
     outputs="$work/outputs-$arch"
-    (cd "$root" && $BUCK2 build ${BUCK2_CONFIG:---config-file .buckconfig.namespace} \
-        --target-platforms "namespace//:linux-$arch-musl" \
+    (cd "$root" && $BUCK2 build ${BUCK2_CONFIG:---config-file .buckconfig.local-musl} \
+        --target-platforms "release_platforms//:linux-$arch-musl" \
         --show-full-output \
         toolchains//:llvm_dist \
         toolchains//:rust \
