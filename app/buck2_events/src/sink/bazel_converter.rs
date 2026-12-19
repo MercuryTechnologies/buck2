@@ -3155,6 +3155,7 @@ fn critical_path_entry_fallback_name(entry: &buck2_data::CriticalPathEntry2) -> 
         }
         Some(Entry::ComputeCriticalPath(_)) => "compute critical path".to_owned(),
         Some(Entry::EnsureTransitiveSetProjection(_)) => "transitive set projection".to_owned(),
+        Some(Entry::AnalysisQuery(query)) => format!("analysis query {}", query.query),
         Some(Entry::PageIn(page_in)) => format!("page in {}", page_in.key_type),
         Some(Entry::GenericEntry(generic)) => generic.kind.clone(),
         Some(Entry::Waiting(waiting)) => match waiting.category.as_deref() {
