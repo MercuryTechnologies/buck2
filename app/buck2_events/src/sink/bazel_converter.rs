@@ -10,8 +10,10 @@
 
 #![allow(deprecated)]
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::BinaryHeap;
 use std::env;
 use std::io::Write;
 
@@ -58,7 +60,9 @@ const RE_CLIENT_OPTION_VALUE: &str = "buck2_re_client";
 const RE_CLIENT_OPTION_SOURCE: &str = "buckconfig [buck2_re_client]";
 const STRUCT_TYPE_URL: &str = "type.googleapis.com/google.protobuf.Struct";
 const COMMAND_PROFILE_NAME: &str = "command.profile.gz";
-const MAX_PROFILE_SPANS: usize = 50_000;
+const SLIM_PROFILE_SPAN_THRESHOLD: usize = 10_000;
+const SLIM_PROFILE_MAX_PAUSE_US: i64 = 100_000;
+const SLIM_PROFILE_MAX_DURATION_US: i64 = 250_000;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct TargetKey {
@@ -153,6 +157,23 @@ impl ProfileLane {
         self.track_base()
             .saturating_add(u64::try_from(index).unwrap_or(u64::MAX))
     }
+
+    /// Spans shorter than this are left out of the command profile. The values follow Bazel's
+    /// `ProfilerTask` thresholds: 50ms for Starlark evaluation and remote execution phases, 10ms
+    /// for downloads and waits, and none for actions, tests and the command itself.
+    fn min_duration_us(self) -> i64 {
+        match self {
+            Self::Loading | Self::Analysis | Self::ActionStages | Self::Cache => 50_000,
+            Self::Materialization | Self::Dice => 10_000,
+            Self::CriticalPath | Self::Command | Self::Actions | Self::Tests | Self::Other => 0,
+        }
+    }
+
+    /// Whether short spans in this lane may be merged when the profile is slimmed. Like Bazel,
+    /// the critical path is never merged, so every step on it stays visible.
+    fn can_merge(self) -> bool {
+        self != Self::CriticalPath
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -194,13 +215,156 @@ struct ProfileFallbackSpan {
     args: serde_json::Map<String, serde_json::Value>,
 }
 
+/// The tracks of one profile lane, so that spans running at the same time are drawn on
+/// separate rows.
+#[derive(Default)]
+struct ProfileLaneTracks {
+    count: usize,
+    free: BTreeSet<usize>,
+    busy_until: BinaryHeap<Reverse<(i64, usize)>>,
+}
+
+impl ProfileLaneTracks {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Makes sure the first track exists, for a lane whose spans all go on it.
+    fn use_first(&mut self) {
+        self.count = self.count.max(1);
+    }
+
+    /// Returns the lowest track that is free at `start_us` and keeps it busy until `end_us`.
+    /// Spans must be assigned in order of their start.
+    fn assign(&mut self, start_us: i64, end_us: i64) -> usize {
+        while let Some(Reverse((busy_until, index))) = self.busy_until.peek().copied()
+            && busy_until <= start_us
+        {
+            self.busy_until.pop();
+            self.free.insert(index);
+        }
+        let index = self.free.pop_first().unwrap_or_else(|| {
+            self.count += 1;
+            self.count - 1
+        });
+        self.busy_until.push(Reverse((end_us, index)));
+        index
+    }
+}
+
+/// A profile span placed on its track, with times relative to the start of the profile.
+#[derive(Clone, Copy)]
+struct ProfileTrackSpan<'a> {
+    tid: u64,
+    start_us: i64,
+    duration_us: i64,
+    span: &'a ProfileCompletedSpan,
+}
+
+impl ProfileTrackSpan<'_> {
+    fn end_us(&self) -> i64 {
+        self.start_us.saturating_add(self.duration_us)
+    }
+
+    fn trace_event(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.span.name,
+            "cat": self.span.category,
+            "ph": "X",
+            "ts": self.start_us,
+            "dur": self.duration_us,
+            "pid": 1,
+            "tid": self.tid,
+            "args": self.span.args,
+        })
+    }
+}
+
+/// Short spans on one track that are merged into a single trace event, as Bazel's
+/// `--slim_profile` does: each span is shorter than 250ms and starts within 100ms of the end of
+/// the ones before it. Spans that lie inside the merged ones are absorbed without being counted.
+#[derive(Default)]
+struct ProfileMergedSpans<'a> {
+    first: Option<ProfileTrackSpan<'a>>,
+    count: usize,
+    end_us: i64,
+    same_name: bool,
+    same_category: bool,
+}
+
+impl<'a> ProfileMergedSpans<'a> {
+    /// Adds a span that starts no earlier than the spans added before it. Returns the trace event
+    /// for the spans merged so far when the new span is too far from them to join.
+    fn add(&mut self, span: ProfileTrackSpan<'a>) -> Option<serde_json::Value> {
+        let Some(first) = self.first else {
+            self.start(span);
+            return None;
+        };
+        if span.end_us() <= self.end_us {
+            return None;
+        }
+        if span.start_us > self.end_us.saturating_add(SLIM_PROFILE_MAX_PAUSE_US) {
+            let merged = self.trace_event();
+            self.start(span);
+            return merged;
+        }
+        self.same_name &= span.span.name == first.span.name;
+        self.same_category &= span.span.category == first.span.category;
+        self.end_us = span.end_us();
+        self.count += 1;
+        None
+    }
+
+    fn start(&mut self, span: ProfileTrackSpan<'a>) {
+        *self = Self {
+            first: Some(span),
+            count: 1,
+            end_us: span.end_us(),
+            same_name: true,
+            same_category: true,
+        };
+    }
+
+    fn trace_event(&self) -> Option<serde_json::Value> {
+        let first = self.first?;
+        if self.count == 1 {
+            return Some(first.trace_event());
+        }
+        let name = if self.same_name {
+            format!("{}x {}", self.count, first.span.name)
+        } else {
+            format!("{}x various events", self.count)
+        };
+        let category = if self.same_category {
+            first.span.category
+        } else {
+            "merged"
+        };
+        Some(serde_json::json!({
+            "name": name,
+            "cat": category,
+            "ph": "X",
+            "ts": first.start_us,
+            "dur": self.end_us.saturating_sub(first.start_us),
+            "pid": 1,
+            "tid": first.tid,
+            "args": { "merged_spans": self.count },
+        }))
+    }
+}
+
+/// Builds the `command.profile.gz` trace uploaded with the build tool logs.
+///
+/// It keeps the same detail as Bazel's JSON profile: spans shorter than their lane's
+/// [`ProfileLane::min_duration_us`] are left out, and after the first 10,000 spans to finish,
+/// runs of short spans on each track are merged (see [`ProfileMergedSpans`]). No span is dropped
+/// because the profile is large, so the whole command stays covered.
 #[derive(Clone, Debug, Default)]
 struct CommandProfileBuilder {
     command_started_at_us: Option<i64>,
     command_name: Option<String>,
     open_spans: BTreeMap<u64, ProfileOpenSpan>,
     completed_spans: Vec<ProfileCompletedSpan>,
-    dropped_spans: usize,
     critical_path: Vec<buck2_data::CriticalPathEntry2>,
 }
 
@@ -2859,8 +3023,7 @@ impl CommandProfileBuilder {
     }
 
     fn push_completed(&mut self, span: ProfileCompletedSpan) {
-        if self.completed_spans.len() >= MAX_PROFILE_SPANS {
-            self.dropped_spans = self.dropped_spans.saturating_add(1);
+        if span.duration_us < span.lane.min_duration_us() {
             return;
         }
         self.completed_spans.push(span);
@@ -2942,28 +3105,38 @@ impl CommandProfileBuilder {
     }
 
     fn profile_json(&self, fallback: Option<ProfileFallbackSpan>) -> serde_json::Result<String> {
-        let mut spans = self.completed_spans.clone();
-        let has_command_span = spans.iter().any(|span| span.lane == ProfileLane::Command);
-        if !has_command_span && let Some(fallback) = fallback {
-            spans.push(ProfileCompletedSpan {
-                span_id: 0,
-                parent_id: 0,
-                name: fallback.name,
-                lane: ProfileLane::Command,
-                category: "command",
-                start_us: fallback.start_us,
-                duration_us: fallback.duration_us,
-                args: fallback.args,
-            });
-        }
-        let critical_path_spans = self.critical_path_spans(&spans);
-        spans.extend(critical_path_spans);
+        let has_command_span = self
+            .completed_spans
+            .iter()
+            .any(|span| span.lane == ProfileLane::Command);
+        let fallback =
+            fallback
+                .filter(|_| !has_command_span)
+                .map(|fallback| ProfileCompletedSpan {
+                    span_id: 0,
+                    parent_id: 0,
+                    name: fallback.name,
+                    lane: ProfileLane::Command,
+                    category: "command",
+                    start_us: fallback.start_us,
+                    duration_us: fallback.duration_us,
+                    args: fallback.args,
+                });
+        let critical_path_spans = self.critical_path_spans(&self.completed_spans);
+        // Indexed in the order the spans finished, which decides which ones may be merged.
+        let mut spans: Vec<(usize, &ProfileCompletedSpan)> = self
+            .completed_spans
+            .iter()
+            .chain(fallback.as_ref())
+            .chain(&critical_path_spans)
+            .enumerate()
+            .collect();
         let base_us = self
             .command_started_at_us
-            .or_else(|| spans.iter().map(|span| span.start_us).min())
+            .or_else(|| spans.iter().map(|(_, span)| span.start_us).min())
             .unwrap_or_default();
 
-        spans.sort_by(|left, right| {
+        spans.sort_by(|(_, left), (_, right)| {
             left.start_us
                 .cmp(&right.start_us)
                 .then_with(|| right.duration_us.cmp(&left.duration_us))
@@ -2971,10 +3144,11 @@ impl CommandProfileBuilder {
         });
 
         let mut trace_events = Vec::new();
-        let mut lane_tracks: BTreeMap<ProfileLane, Vec<i64>> = BTreeMap::new();
+        let mut lane_tracks: BTreeMap<ProfileLane, ProfileLaneTracks> = BTreeMap::new();
         let mut span_tracks: BTreeMap<u64, (u64, ProfileLane)> = BTreeMap::new();
+        let mut merged_spans: BTreeMap<u64, ProfileMergedSpans> = BTreeMap::new();
 
-        for span in spans {
+        for (finish_index, span) in spans {
             let start_us = span.start_us.saturating_sub(base_us).max(0);
             let duration_us = span.duration_us.max(1);
             let end_us = start_us.saturating_add(duration_us);
@@ -2982,7 +3156,7 @@ impl CommandProfileBuilder {
                 .then(|| span_tracks.get(&span.parent_id).copied())
                 .flatten();
             let tid = if span.lane == ProfileLane::CriticalPath {
-                lane_tracks.entry(span.lane).or_insert_with(|| vec![0]);
+                lane_tracks.entry(span.lane).or_default().use_first();
                 span.lane.tid(0)
             } else if let Some((parent_tid, parent_lane)) = parent_track
                 && parent_lane != ProfileLane::Command
@@ -2992,44 +3166,33 @@ impl CommandProfileBuilder {
             {
                 parent_tid
             } else {
-                let tracks = lane_tracks.entry(span.lane).or_default();
-                let track_index = tracks
-                    .iter()
-                    .position(|last_end_us| *last_end_us <= start_us)
-                    .unwrap_or_else(|| {
-                        tracks.push(0);
-                        tracks.len() - 1
-                    });
-                tracks[track_index] = end_us;
+                let track_index = lane_tracks
+                    .entry(span.lane)
+                    .or_default()
+                    .assign(start_us, end_us);
                 span.lane.tid(track_index)
             };
             span_tracks.insert(span.span_id, (tid, span.lane));
-            trace_events.push(serde_json::json!({
-                "name": span.name,
-                "cat": span.category,
-                "ph": "X",
-                "ts": start_us,
-                "dur": duration_us,
-                "pid": 1,
-                "tid": tid,
-                "args": span.args,
-            }));
+            let track_span = ProfileTrackSpan {
+                tid,
+                start_us,
+                duration_us,
+                span,
+            };
+            if span.lane.can_merge()
+                && finish_index >= SLIM_PROFILE_SPAN_THRESHOLD
+                && duration_us < SLIM_PROFILE_MAX_DURATION_US
+            {
+                trace_events.extend(merged_spans.entry(tid).or_default().add(track_span));
+            } else {
+                trace_events.push(track_span.trace_event());
+            }
         }
-
-        if self.dropped_spans > 0 {
-            trace_events.push(serde_json::json!({
-                "name": "profile spans dropped",
-                "cat": "profile",
-                "ph": "i",
-                "s": "g",
-                "ts": 0,
-                "pid": 1,
-                "args": {
-                    "dropped_spans": self.dropped_spans,
-                    "max_profile_spans": MAX_PROFILE_SPANS,
-                },
-            }));
-        }
+        trace_events.extend(
+            merged_spans
+                .values()
+                .filter_map(ProfileMergedSpans::trace_event),
+        );
 
         let mut metadata_events = vec![serde_json::json!({
             "name": "process_name",
@@ -12314,7 +12477,7 @@ mod tests {
         let analysis_end = trace_event_at(
             2,
             1,
-            11_000,
+            61_000,
             buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
                 data: Some(buck2_data::span_end_event::Data::Analysis(
                     buck2_data::AnalysisEnd {
@@ -12328,7 +12491,7 @@ mod tests {
                 )),
                 duration: Some(prost_types::Duration {
                     seconds: 0,
-                    nanos: 10_000_000,
+                    nanos: 60_000_000,
                 }),
                 ..Default::default()
             }),
@@ -12347,7 +12510,7 @@ mod tests {
         let action_start = trace_event_at(
             3,
             1,
-            12_000,
+            62_000,
             buck2_data::buck_event::Data::SpanStart(buck2_data::SpanStartEvent {
                 data: Some(buck2_data::span_start_event::Data::ActionExecution(
                     buck2_data::ActionExecutionStart {
@@ -12363,7 +12526,7 @@ mod tests {
         let action_end = trace_event_at(
             3,
             1,
-            32_000,
+            82_000,
             buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
                 data: Some(buck2_data::span_end_event::Data::ActionExecution(Box::new(
                     buck2_data::ActionExecutionEnd {
@@ -12387,7 +12550,7 @@ mod tests {
         let command_end = trace_event_at(
             1,
             0,
-            50_000,
+            100_000,
             buck2_data::buck_event::Data::SpanEnd(buck2_data::SpanEndEvent {
                 data: Some(buck2_data::span_end_event::Data::Command(
                     buck2_data::CommandEnd {
@@ -12400,7 +12563,7 @@ mod tests {
                 )),
                 duration: Some(prost_types::Duration {
                     seconds: 0,
-                    nanos: 50_000_000,
+                    nanos: 100_000_000,
                 }),
                 ..Default::default()
             }),
@@ -14600,5 +14763,278 @@ mod tests {
         }
         let options = canonical_options(&events);
         assert_eq!(options["remote_cache"], RE_CLIENT_OPTION_VALUE);
+    }
+
+    fn profile_span(
+        span_id: u64,
+        parent_id: u64,
+        name: &str,
+        lane: ProfileLane,
+        start_us: i64,
+        duration_us: i64,
+    ) -> ProfileCompletedSpan {
+        ProfileCompletedSpan {
+            span_id,
+            parent_id,
+            name: name.to_owned(),
+            lane,
+            category: "test",
+            start_us,
+            duration_us,
+            args: serde_json::Map::new(),
+        }
+    }
+
+    fn profile_complete_events(profile: &CommandProfileBuilder) -> Vec<serde_json::Value> {
+        let json: serde_json::Value =
+            serde_json::from_str(&profile.profile_json(None).expect("profile json"))
+                .expect("valid profile json");
+        json["traceEvents"]
+            .as_array()
+            .expect("trace events array")
+            .iter()
+            .filter(|event| event["ph"] == "X")
+            .cloned()
+            .collect()
+    }
+
+    fn profile_event_names(events: &[serde_json::Value]) -> Vec<&str> {
+        let mut names: Vec<&str> = events
+            .iter()
+            .map(|event| event["name"].as_str().expect("event name"))
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn command_profile_leaves_out_spans_shorter_than_their_lane_minimum() {
+        let mut profile = CommandProfileBuilder::default();
+        for span in [
+            profile_span(1, 0, "analysis 49ms", ProfileLane::Analysis, 0, 49_999),
+            profile_span(2, 0, "analysis 50ms", ProfileLane::Analysis, 0, 50_000),
+            profile_span(3, 0, "action 1us", ProfileLane::Actions, 0, 1),
+            profile_span(4, 3, "stage 10ms", ProfileLane::ActionStages, 0, 10_000),
+            profile_span(
+                5,
+                0,
+                "materialization 9ms",
+                ProfileLane::Materialization,
+                0,
+                9_000,
+            ),
+            profile_span(
+                6,
+                0,
+                "materialization 10ms",
+                ProfileLane::Materialization,
+                0,
+                10_000,
+            ),
+        ] {
+            profile.push_completed(span);
+        }
+
+        assert_eq!(
+            profile_event_names(&profile_complete_events(&profile)),
+            ["action 1us", "analysis 50ms", "materialization 10ms"]
+        );
+    }
+
+    #[test]
+    fn command_profile_keeps_every_span_of_a_large_profile() {
+        let mut profile = CommandProfileBuilder::default();
+        for i in 0..60_000 {
+            profile.push_completed(profile_span(
+                i + 1,
+                0,
+                "action",
+                ProfileLane::Actions,
+                i64::try_from(i).unwrap() * 1_000,
+                SLIM_PROFILE_MAX_DURATION_US,
+            ));
+        }
+
+        let events = profile_complete_events(&profile);
+        assert_eq!(events.len(), 60_000);
+        let latest_end = events
+            .iter()
+            .map(|event| event["ts"].as_i64().unwrap() + event["dur"].as_i64().unwrap())
+            .max();
+        assert_eq!(
+            latest_end,
+            Some(59_999 * 1_000 + SLIM_PROFILE_MAX_DURATION_US)
+        );
+    }
+
+    #[test]
+    fn command_profile_merges_short_spans_after_the_first_10000_to_finish() {
+        let mut profile = CommandProfileBuilder::default();
+        let kept = SLIM_PROFILE_SPAN_THRESHOLD as u64;
+        for i in 0..kept {
+            profile.push_completed(profile_span(
+                i + 1,
+                0,
+                "analysis a",
+                ProfileLane::Analysis,
+                i64::try_from(i).unwrap() * 70_000,
+                60_000,
+            ));
+        }
+        let b_start_us = i64::try_from(kept).unwrap() * 70_000;
+        let c_start_us = b_start_us + 440_000;
+        for span in [
+            profile_span(
+                kept + 1,
+                0,
+                "analysis b",
+                ProfileLane::Analysis,
+                b_start_us,
+                60_000,
+            ),
+            // Inside its parent, which is merged: absorbed without being counted.
+            profile_span(
+                kept + 2,
+                kept + 1,
+                "evaluate rule",
+                ProfileLane::Analysis,
+                b_start_us + 5_000,
+                50_000,
+            ),
+            profile_span(
+                kept + 3,
+                0,
+                "analysis b",
+                ProfileLane::Analysis,
+                b_start_us + 70_000,
+                60_000,
+            ),
+            // Too long to merge, so the next short span is too far from the run to join it.
+            profile_span(
+                kept + 4,
+                0,
+                "analysis long",
+                ProfileLane::Analysis,
+                b_start_us + 180_000,
+                SLIM_PROFILE_MAX_DURATION_US,
+            ),
+            profile_span(
+                kept + 5,
+                0,
+                "analysis c",
+                ProfileLane::Analysis,
+                c_start_us,
+                60_000,
+            ),
+            profile_span(
+                kept + 6,
+                0,
+                "analysis d",
+                ProfileLane::Analysis,
+                c_start_us + 60_000 + SLIM_PROFILE_MAX_PAUSE_US,
+                60_000,
+            ),
+        ] {
+            profile.push_completed(span);
+        }
+
+        let events = profile_complete_events(&profile);
+        let names = profile_event_names(&events);
+        assert_eq!(
+            names.iter().filter(|name| **name == "analysis a").count(),
+            10_000
+        );
+        assert_eq!(
+            names
+                .into_iter()
+                .filter(|name| *name != "analysis a")
+                .collect::<Vec<_>>(),
+            ["2x analysis b", "2x various events", "analysis long"]
+        );
+        let merged = events
+            .iter()
+            .find(|event| event["name"] == "2x analysis b")
+            .unwrap();
+        assert_eq!(merged["ts"], b_start_us);
+        assert_eq!(merged["dur"], 130_000);
+        assert_eq!(merged["args"]["merged_spans"], 2);
+        let various = events
+            .iter()
+            .find(|event| event["name"] == "2x various events")
+            .unwrap();
+        assert_eq!(various["cat"], "test");
+        assert_eq!(various["ts"], c_start_us);
+        assert_eq!(various["dur"], 60_000 + SLIM_PROFILE_MAX_PAUSE_US + 60_000);
+    }
+
+    #[test]
+    fn slimmed_command_profile_keeps_every_critical_path_step() {
+        let mut profile = CommandProfileBuilder {
+            command_started_at_us: Some(0),
+            ..Default::default()
+        };
+        for i in 0..SLIM_PROFILE_SPAN_THRESHOLD as u64 {
+            profile.push_completed(profile_span(
+                i + 1,
+                0,
+                "action",
+                ProfileLane::Actions,
+                i64::try_from(i).unwrap() * 70_000,
+                60_000,
+            ));
+        }
+        profile.critical_path = ["step a", "step b", "step c"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| buck2_data::CriticalPathEntry2 {
+                start_offset_ns: Some(u64::try_from(i).unwrap() * 70_000_000),
+                duration: Some(prost_types::Duration {
+                    seconds: 0,
+                    nanos: 60_000_000,
+                }),
+                entry: Some(buck2_data::critical_path_entry2::Entry::GenericEntry(
+                    buck2_data::critical_path_entry2::GenericEntry {
+                        kind: kind.to_owned(),
+                    },
+                )),
+                ..Default::default()
+            })
+            .collect();
+
+        let events = profile_complete_events(&profile);
+        let critical_path: Vec<&str> = events
+            .iter()
+            .filter(|event| event["tid"] == 0)
+            .map(|event| event["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(critical_path, ["step a", "step b", "step c"]);
+    }
+
+    #[test]
+    fn small_command_profile_keeps_short_spans_apart() {
+        let mut profile = CommandProfileBuilder::default();
+        for i in 0..3 {
+            profile.push_completed(profile_span(
+                i + 1,
+                0,
+                "analysis a",
+                ProfileLane::Analysis,
+                i64::try_from(i).unwrap() * 70_000,
+                60_000,
+            ));
+        }
+
+        assert_eq!(profile_complete_events(&profile).len(), 3);
+    }
+
+    #[test]
+    fn profile_lane_tracks_reuse_the_lowest_free_track() {
+        let mut tracks = ProfileLaneTracks::default();
+        assert_eq!(tracks.assign(0, 10), 0);
+        assert_eq!(tracks.assign(0, 20), 1);
+        assert_eq!(tracks.assign(5, 30), 2);
+        assert_eq!(tracks.assign(20, 40), 0);
+        assert_eq!(tracks.assign(30, 50), 1);
+        assert_eq!(tracks.len(), 3);
     }
 }
